@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Meetings{% endblock %}
+{% block main %}
+<h1>Meetings</h1>
+<form class="filters" method="get">
+  <label>Search meetings <input type="search" name="q" value="{{ q }}" placeholder="title, person or notes"></label>
+  {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
+  <button>Search</button>
+</form>
+{{ ui.tag_filter(tag_links, selected) }}
+<ul class="rows">
+  {% for m in meetings %}
+  <li class="with-action">
+    <div>
+    <a href="/meetings/{{ m.id }}"><strong>{{ m.title }}</strong></a>
+    {{ ui.meeting_meta(m) }}
+    </div>
+    <span class="count" title="Open TODOs">{{ m.open_todos if m.notes or m.open_todos else "No notes yet" }}{{ " open" if m.notes or m.open_todos }}</span>
+    <form method="post" action="/meetings/{{ m.id }}/delete">
+      <input type="hidden" name="next" value="{{ here }}">
+      <button class="danger" aria-label="Delete {{ m.title }}, {{ m.date }}" data-confirm="{{ ui.delete_meeting_prompt(m) | trim }}">Delete</button>
+    </form>
+  </li>
+  {% else %}<li class="empty">No meetings found.</li>{% endfor %}
+</ul>
+{% endblock %}

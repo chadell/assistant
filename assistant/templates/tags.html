@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Tags{% endblock %}
+{% block main %}
+<h1>Tags</h1>
+<p class="muted">Tags are created when you first use them, with a random colour. Renaming one to an existing name merges the two.</p>
+<ul class="rows">
+  {% for t in all_tags %}
+  <li>
+    <span class="meta">{{ ui.tag(t.name) }}<span>{{ t.open_todos }} open TODO{{ 's' if t.open_todos != 1 }}</span><span>{{ t.meetings }} meeting{{ 's' if t.meetings != 1 }}</span></span>
+    <form class="inline" method="post" action="/tags/{{ t.id }}">
+      <input name="name" value="{{ t.name }}" aria-label="Tag name" required>
+      <fieldset class="swatches"><legend class="hidden">Colour of {{ t.name }}</legend>
+        {% for c in colors %}<input type="radio" name="color" value="{{ c }}" class="c-{{ c }}" aria-label="{{ c }}" title="{{ c }}" {{ 'checked' if c == t.color }}>{% endfor %}
+      </fieldset>
+      <button>Save</button>
+      <button class="danger" formaction="/tags/{{ t.id }}/delete" formnovalidate data-confirm="Remove this tag everywhere?">Delete</button>
+    </form>
+  </li>
+  {% else %}<li class="empty">No tags yet.</li>{% endfor %}
+</ul>
+{% endblock %}

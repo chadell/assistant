@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block head %}{% if claude.checking or integrations | selectattr("busy") | list %}<meta http-equiv="refresh" content="2;url=/settings">{% endif %}{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+{% if message %}<p role="status">{{ message }}</p>{% endif %}
+<h2>Integrations</h2>
+<p class="muted">The Sync button at the top imports from every integration that is active and connected.</p>
+<ul class="rows">
+  {% for i in integrations %}
+  {% set h = i.health %}
+  <li>
+    <div class="with-action">
+      <div>
+        <a href="{{ i.url }}"><strong>{{ i.name }}</strong></a>
+        <span class="meta">{{ ui.health(h) }}<span>{{ i.description }}</span></span>
+      </div>
+      <div class="actions">
+        {% if i.needs_sign_in %}<form method="post" action="{{ i.url }}/connect"><button class="primary" aria-label="Connect {{ i.name }}">Connect</button></form>{% endif %}
+        {{ ui.active_switch(i, "/settings") }}
+      </div>
+    </div>
+    {% if h.detail %}<p class="problem">{{ h.detail }}</p>{% endif %}
+    {{ ui.sync_status(i.status) }}
+  </li>
+  {% endfor %}
+</ul>
+<h2>AI assistant</h2>
+<p class="muted">Reads your meeting notes and extracts the TODOs.</p>
+{% set c = claude.health %}
+<ul class="rows">
+  <li>
+    <div class="with-action">
+      <div>
+        <strong>Claude</strong>
+        <span class="meta">{{ ui.health(c) }}<span>Model: {{ config.model }}</span><span>API key: {{ "set" if config.api_key else "not set" }}</span><span>Your name: {{ config.user_name or "not set" }}</span></span>
+      </div>
+      <form method="post" action="/settings/claude/check"><button aria-label="Check Claude connection">Check</button></form>
+    </div>
+    {% if c.detail %}<p class="problem">{{ c.detail }}</p>{% endif %}
+  </li>
+</ul>
+<h2>Configuration file</h2>
+<p class="muted">Keys, your name and the model are set in the <code>.env</code> file. Reload after changing it.</p>
+{{ ui.reload_button() }}
+{% endblock %}

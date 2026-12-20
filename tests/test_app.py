@@ -1,0 +1,321 @@
+import json
+import time
+from dataclasses import replace
+
+import httpx2
+import pytest
+from fastapi.testclient import TestClient
+
+from assistant import db, extract as extract_module, service
+from assistant.config import Config, load_config
+from assistant.display import COLORS, group_todos, nice_date
+from assistant.extract import ExtractedTodo, Extraction, ExtractionError, MeetingContext, extract
+from assistant.people import clean_owner
+from assistant.web import create_app
+
+real_check_claude = extract_module.check_claude  # before conftest replaces it
+RealClient = extract_module.anthropic.Anthropic
+
+
+@pytest.fixture
+def config(tmp_path):
+    return Config(tmp_path / "test.db", user_name="Sam Lee", api_key="test-key")
+
+
+@pytest.fixture
+def client(config):
+    return TestClient(create_app(config), base_url="http://localhost")
+
+
+@pytest.fixture
+def fake_extract(monkeypatch):
+    result = Extraction(
+        attendees=["Dana"],
+        todos=[
+            ExtractedTodo(text="Send the budget", owner="Me", due="2026-01-09"),
+            ExtractedTodo(text="Book the venue", owner="Dana", due=None),
+            ExtractedTodo(text="Fix the door", owner=None, due=None),
+        ],
+    )
+    monkeypatch.setattr(service, "extract", lambda *a: result)
+
+
+def new_meeting(client, **data):
+    data = {"title": "1:1 Dana", "meeting_date": "2026-01-05", **data}
+    return client.post("/meetings", data=data)
+
+
+def rows(config, sql):
+    with db.connect(config.db_path) as conn:
+        return [tuple(r) for r in conn.execute(sql)]
+
+
+def test_notes_become_filterable_todos(client, config, fake_extract):
+    page = new_meeting(client, notes="raw <b>notes</b>", tags="budget, Budget, q1", series="Dana 1:1").text
+    assert "raw &lt;b&gt;notes&lt;/b&gt;" in page
+    assert "Dana" in page  # attendee detected
+
+    mine = client.get("/").text
+    assert "Send the budget" in mine and "Book the venue" not in mine
+    assert "Book the venue" in client.get("/?owner=person:Dana").text
+    others = client.get("/?owner=others").text
+    assert "Book the venue" in others and "Fix the door" not in others
+    assert "Fix the door" in client.get("/?owner=unassigned").text
+    assert "Send the budget" in client.get("/?tag=budget&tag=q1").text
+    assert "Send the budget" not in client.get("/?tag=budget&tag=nope").text
+
+
+def test_series_shows_all_todos_and_raw_notes(client, fake_extract):
+    new_meeting(client, notes="first notes", series="Dana 1:1")
+    new_meeting(client, notes="second notes", series="dana 1:1", meeting_date="2026-01-12")
+    page = client.get("/series/1").text
+    assert "first notes" in page and "second notes" in page
+    assert page.count('<span class="text">Send the budget') == 2
+
+
+def test_manual_attendees_are_kept(client, config, fake_extract):
+    new_meeting(client, notes="x", attendees="Robin")
+    assert rows(config, "SELECT name FROM attendees") == [("Robin",)]
+
+
+def test_failed_extraction_keeps_notes_and_retries_once(client, config, monkeypatch, fake_extract):
+    working = service.extract
+
+    def fail(*a):
+        raise ExtractionError("No key")
+
+    monkeypatch.setattr(service, "extract", fail)
+    page = new_meeting(client, notes="precious").text
+    assert "precious" in page and "No key" in page
+
+    monkeypatch.setattr(service, "extract", working)
+    client.post("/notes/1/retry")
+    client.post("/notes/1/retry")  # must not duplicate
+    assert rows(config, "SELECT count(*) FROM todos") == [(3,)]
+    assert rows(config, "SELECT status FROM notes") == [("done",)]
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("Sam", "Me"), ("sam  lee", "Me"), ("me", "Me"), ("Dana and Sam", "Me"), ("Dana, Sam", "Me"), ("Dana, Robin", "Dana"),
+    ("Samuel", "Samuel"), ("Sam Smith", "Sam Smith"), ("Sales and Marketing", "Sales and Marketing"), (" ", None),
+])
+def test_owner_names(value, expected):
+    assert clean_owner(value, "Sam Lee") == expected
+
+
+def test_existing_todos_are_recognised_once_the_name_is_set(config):
+    unnamed = TestClient(create_app(replace(config, user_name="")), base_url="http://localhost")
+    unnamed.post("/todos", data={"text": "Shared job", "owner": "Sam and Dana"})
+    page = unnamed.get("/").text
+    assert "Shared job" not in page and "Your name is not set" in page
+
+    named = TestClient(create_app(config), base_url="http://localhost")
+    page = named.get("/").text
+    assert "Shared job" in page and "Your name is not set" not in page
+    assert 'value="person:' not in page  # no combined or duplicate names in the filter
+
+
+def test_todo_lifecycle(client, config):
+    client.post("/todos", data={"text": "Call bank", "owner": "sam lee", "due": "2020-01-01", "tags": "home"})
+    assert "Overdue: 1 Jan 2020" in client.get("/").text
+    client.post("/todos/1", data={"text": "Call the bank", "owner": "", "due": "", "tags": "money"})
+    assert rows(config, "SELECT text, owner, due FROM todos") == [("Call the bank", None, None)]
+    client.post("/todos/1/toggle")
+    assert "Call the bank" not in client.get("/?owner=all").text
+    assert "Call the bank" in client.get("/?owner=all&status=done").text
+    client.post("/todos/1/delete")
+    assert rows(config, "SELECT * FROM todos") == []
+    assert client.post("/todos", data={"text": "x", "due": "soon"}).status_code == 422
+
+
+def test_renaming_a_tag_to_an_existing_one_merges(client, config):
+    client.post("/todos", data={"text": "a", "tags": "one, two"})
+    client.post("/todos", data={"text": "b", "tags": "one"})
+    client.post("/tags/1", data={"name": "TWO", "color": "blue"})
+    assert rows(config, "SELECT name FROM tags") == [("two",)]
+    assert rows(config, "SELECT count(*) FROM todo_tags") == [(2,)]
+
+
+def test_deleting_a_meeting_deletes_only_its_own_data(client, config, fake_extract):
+    new_meeting(client, notes="first", title='Say "hi" <now>', series="Dana 1:1", tags="budget")
+    new_meeting(client, notes="second", series="Dana 1:1", meeting_date="2026-01-12")
+    client.post("/todos", data={"text": "Unrelated"})
+    page = client.get("/meetings").text
+    prompt = 'data-confirm="Delete “Say &#34;hi&#34; &lt;now&gt;” (2026-01-05) with its notes and 3 TODOs?'
+    assert prompt in page and prompt in client.get("/meetings/1").text
+
+    r = client.post("/meetings/1/delete", data={"next": "/meetings?q=1"}, follow_redirects=False)
+    assert r.headers["location"] == "/meetings?q=1"
+    assert rows(config, "SELECT id FROM meetings") == [(2,)]
+    assert rows(config, "SELECT content FROM notes") == [("second",)]
+    assert rows(config, "SELECT meeting_id, count(*) FROM todos GROUP BY 1") == [(None, 1), (2, 3)]
+    assert rows(config, "SELECT count(*) FROM todo_tags") == [(0,)]
+    assert rows(config, "SELECT name FROM series") == [("Dana 1:1",)]
+
+
+def test_meeting_search_and_pages(client, fake_extract):
+    new_meeting(client, notes="discussed 100% rollout")
+    assert "1:1 Dana" in client.get("/meetings?q=100%25").text
+    assert "No meetings found" in client.get("/meetings?q=zzz").text
+    for path in ("/meetings/new", "/series", "/tags"):
+        assert client.get(path).status_code == 200
+    assert client.get("/meetings/99").status_code == 404
+
+
+def test_reloading_settings(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ASSISTANT_PORT=8005\n")
+    app = TestClient(create_app(load_config(tmp_path), lambda: load_config(tmp_path)), base_url="http://localhost")
+    app.post("/todos", data={"text": "Mine after all", "owner": "Sam"})
+    assert "Not set up" in app.get("/settings").text
+
+    env.write_text("ASSISTANT_PORT=8005\nASSISTANT_USER_NAME=Sam Lee\nANTHROPIC_API_KEY=sk-secret\nZOOM_CLIENT_ID=abc\n")
+    page = app.post("/settings/reload").text
+    assert "Settings reloaded." in page and "Your name: Sam Lee" in page and "Not connected" in page and "API key: set" in page
+    assert "sk-secret" not in page
+    assert "Mine after all" in app.get("/").text
+
+    env.write_text("ASSISTANT_PORT=8006\nASSISTANT_USER_NAME=Sam Lee\n")
+    assert "after you restart" in app.post("/settings/reload").text
+    env.write_text("ASSISTANT_PORT=oops\n")
+    assert "must be a number" in app.post("/settings/reload").text
+    assert "Your name: Sam Lee" in app.get("/settings").text
+
+
+def test_errors_are_readable_pages(client):
+    for path in ("/nope", "/meetings/99"):
+        r = client.get(path)
+        assert r.status_code == 404 and "Page not found" in r.text and "<nav>" in r.text
+    r = client.post("/todos", data={"text": "x", "due": "soon"})
+    assert r.status_code == 422 and "Deadline must be a valid date." in r.text
+    r = client.get("/meetings/abc")
+    assert r.status_code == 422 and "not valid: meeting id" in r.text
+
+
+def test_other_sites_cannot_use_the_app(client, config):
+    r = client.post("/todos", data={"text": "x"}, headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+    assert client.get("/", headers={"host": "evil.example"}).status_code == 400
+    ok = client.post("/todos", data={"text": "x", "next": "//evil.example"},
+                     headers={"origin": "http://localhost"}, follow_redirects=False)
+    assert ok.headers["location"] == "/"
+
+
+def test_settings_come_from_the_env_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "shell")
+    assert load_config(tmp_path).api_key == "shell"
+    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=file\nASSISTANT_PORT=8005\n")
+    config = load_config(tmp_path)
+    assert (config.api_key, config.port) == ("file", 8005)
+
+
+def call_claude(monkeypatch, config, reply, status=200, stop="end_turn", run=None):
+    """Run the real SDK against a fake HTTP server."""
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content or "{}"), path=request.url.path)
+        if status != 200:
+            return httpx2.Response(status, json={"type": "error", "error": {"type": "x", "message": "bad"}})
+        return httpx2.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": config.model,
+            "content": [{"type": "text", "text": reply}], "stop_reason": stop, "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    monkeypatch.setattr(extract_module.anthropic, "Anthropic", lambda **kw: RealClient(
+        **kw, http_client=httpx2.Client(transport=httpx2.MockTransport(handler))))
+    if run:
+        return run(config), sent
+    return extract("the notes", MeetingContext("Sync", "2026-01-05", ["Dana"]), config), sent
+
+
+def test_extract_request_and_normalisation(monkeypatch, config):
+    reply = json.dumps({"attendees": ["Sam Lee", "Dana"], "todos": [
+        {"text": " Ship it ", "owner": "Sam and Dana", "due": "2026-01-09"},
+        {"text": "Review", "owner": "Dana", "due": "Friday"},
+    ]})
+    result, sent = call_claude(monkeypatch, config, reply)
+    assert [t.model_dump() for t in result.todos] == [
+        {"text": "Ship it", "owner": "Me", "due": "2026-01-09"},
+        {"text": "Review", "owner": "Dana", "due": None},
+    ]
+    assert result.attendees == ["Dana"]
+    assert "2026-01-05 (Monday)" in sent["messages"][0]["content"]
+    assert sent["output_config"]["format"]["type"] == "json_schema"
+
+
+@pytest.mark.parametrize("kw, message", [
+    ({"reply": "", "status": 401}, "API key"),
+    ({"reply": '{"attendees": [', "stop": "max_tokens"}, "incomplete"),
+])
+def test_extract_errors_are_readable(monkeypatch, config, kw, message):
+    with pytest.raises(ExtractionError, match=message):
+        call_claude(monkeypatch, config, **kw)
+
+
+def test_claude_check(monkeypatch, config):
+    _, sent = call_claude(monkeypatch, config, "", run=real_check_claude)
+    assert sent["path"] == "/v1/models/claude-opus-5-5"
+    for status, message in ((401, "API key"), (404, "ASSISTANT_MODEL")):
+        with pytest.raises(ExtractionError, match=message):
+            call_claude(monkeypatch, config, "", status=status, run=real_check_claude)
+
+
+def test_settings_show_claude_problems(client, monkeypatch):
+    def fail(config):
+        raise ExtractionError("Claude rejected the API key.")
+
+    monkeypatch.setattr(extract_module, "check_claude", fail)
+    page = client.get("/settings").text
+    for _ in range(500):
+        if "Claude rejected the API key." in page:
+            break
+        time.sleep(0.01)
+        page = client.get("/settings").text
+    assert "Not working" in page and "Claude rejected the API key." in page
+    assert client.get("/integrations").url.path == "/settings"
+
+
+def test_logo_is_served(client):
+    assert '/static/logo.svg"' in client.get("/").text
+    assert client.get("/static/logo.svg").headers["content-type"].startswith("image/svg+xml")
+
+
+def test_tags_get_distinct_colors_that_can_be_changed(client, config):
+    names = [f"tag{i}" for i in range(len(COLORS))]
+    client.post("/todos", data={"text": "a", "tags": ", ".join(names)})
+    assert {c for (c,) in rows(config, "SELECT color FROM tags")} == set(COLORS)
+
+    client.post("/tags/1", data={"name": "tag0", "color": "pink"})
+    assert '<span class="tag c-pink">tag0</span>' in client.get("/").text
+    assert client.post("/tags/1", data={"name": "tag0", "color": "x"}).status_code == 422
+
+
+def test_every_color_has_a_style(client):
+    css = client.get("/static/style.css").text
+    assert all(f".c-{c} " in css for c in COLORS)
+
+
+def test_new_todo_form_starts_hidden(client, fake_extract):
+    new_meeting(client)
+    for path in ("/", "/meetings/1"):
+        page = client.get(path).text
+        assert 'id="new-todo" hidden' in page and "+ TODO</button>" in page
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-19", "Yesterday"), ("2026-12-20", "Today"), ("2026-12-21", "Tomorrow"), ("2026-12-24", "Thursday"),
+    ("2026-12-27", "27 Dec"), ("2027-01-08", "8 Jan 2027"),
+])
+def test_nice_date(value, expected):
+    assert nice_date(value, "2026-12-20") == expected
+
+
+def test_todos_are_grouped_by_urgency():
+    def todo(due, done=None):
+        return {"due": due, "done_at": done}
+
+    todos = [todo(None), todo("2026-12-19"), todo("2026-12-20"), todo("2026-12-27"), todo("2026-12-28"), todo(None, "x")]
+    assert [name for name, _ in group_todos(todos, "2026-12-20")] == [
+        "Overdue", "Today", "Next 7 days", "Later", "No deadline", "Done"]

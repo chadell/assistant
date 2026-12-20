@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}New meeting{% endblock %}
+{% block main %}
+<h1>New meeting</h1>
+<form method="post" action="/meetings" class="grid card" data-busy="Saving and extracting…">
+  {{ ui.meeting_fields(none, today, series) }}
+  <label class="wide">Notes (you can also add them later) <textarea name="notes" rows="16" placeholder="Paste the meeting notes or summary"></textarea></label>
+  <div class="actions"><button class="primary">Save meeting</button></div>
+</form>
+{% endblock %}

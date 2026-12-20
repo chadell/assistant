@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Private: API keys, names and meeting data
+.env*
+!.env.example
+data/

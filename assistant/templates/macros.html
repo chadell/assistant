@@ -1,0 +1,137 @@
+{% macro icon(name) %}
+<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ {
+  "calendar": "M5 6h14v14H5zM5 11h14M9 3v5M15 3v5",
+  "clock": "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2",
+  "repeat": "M4 11a6 6 0 0 1 6-6h8l-3-3M20 13a6 6 0 0 1-6 6H6l3 3",
+  "pencil": "M4 20l1-5L16 4l4 4L9 19z"}[name] }}"/></svg>
+{%- endmacro %}
+
+{% macro tag(name) %}<span class="tag c-{{ tag_colors.get(name, 'slate') }}">{{ name }}</span>{% endmacro %}
+
+{% macro person(name) %}
+<span class="person"><span class="avatar c-{{ name | person_color }}" aria-hidden="true">{{ name | initials }}</span>{{ name }}</span>
+{%- endmacro %}
+
+{% macro tag_filter(links, selected) %}
+{% if links %}
+<div class="tags" role="group" aria-label="Filter by tag">
+  {% for name, url in links.items() %}
+  <a class="tag c-{{ tag_colors.get(name, 'slate') }} {{ 'on' if name in selected }}" href="{{ url }}" {% if name in selected %}aria-current="true"{% endif %}>{{ '✓ ' if name in selected }}{{ name }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro todo_list(todos, here, today, ME, show_meeting=true) %}
+<ul class="todos">
+  {% for t in todos %}
+  <li class="{{ 'done' if t.done_at }}">
+    <form method="post" action="/todos/{{ t.id }}/toggle">
+      <input type="hidden" name="next" value="{{ here }}">
+      <button class="check" aria-label="{{ 'Reopen' if t.done_at else 'Mark as done' }}: {{ t.text }}">{{ '✓' if t.done_at }}</button>
+    </form>
+    <details>
+      <summary title="Edit">
+        <span class="text">{{ t.text }}</span>{{ icon("pencil") }}
+        <span class="meta">
+          {% if t.due %}{% set late = t.due < today and not t.done_at %}<span class="due {{ 'overdue' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("clock") }}{{ 'Overdue: ' if late }}{{ t.due | nice_date(today) }}</span>{% endif %}
+          {% if not t.owner %}<span class="person"><span class="avatar nobody" aria-hidden="true">?</span>Unassigned</span>{% elif t.owner != ME %}{{ person(t.owner) }}{% endif %}
+          {% for name in t.tags %}{{ tag(name) }}{% endfor %}
+          {% if show_meeting and t.meeting_id %}<a href="/meetings/{{ t.meeting_id }}" title="{{ t.meeting_date }}">{{ icon("calendar") }}{{ t.meeting_title }}, {{ t.meeting_date | nice_date(today) }}</a>{% endif %}
+        </span>
+      </summary>
+      <form method="post" action="/todos/{{ t.id }}" class="grid">
+        <input type="hidden" name="next" value="{{ here }}">
+        <label class="wide">TODO <input name="text" value="{{ t.text }}" required></label>
+        <label>Owner <input name="owner" value="{{ t.owner or '' }}" list="owners" placeholder="Unassigned"></label>
+        <label>Deadline <input type="date" name="due" value="{{ t.due or '' }}"></label>
+        <label>Tags <input name="tags" value="{{ t.tags | join(', ') }}" placeholder="comma separated" autocomplete="off"></label>
+        <div class="actions">
+          <button class="primary">Save</button>
+          <button class="danger" formaction="/todos/{{ t.id }}/delete" formnovalidate data-confirm="Delete this TODO?">Delete</button>
+        </div>
+      </form>
+    </details>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro add_todo_button() %}
+<button class="primary" data-toggle="new-todo" aria-expanded="false" aria-controls="new-todo">+ TODO</button>
+{% endmacro %}
+
+{% macro todo_form(here, ME, meeting_id=none) %}
+<form method="post" action="/todos" class="grid card" id="new-todo" hidden>
+  <input type="hidden" name="next" value="{{ here }}">
+  {% if meeting_id %}<input type="hidden" name="meeting_id" value="{{ meeting_id }}">{% endif %}
+  <label class="wide">What needs doing? <input name="text" required></label>
+  <label>Owner <input name="owner" value="{{ ME }}" list="owners"></label>
+  <label>Deadline <input type="date" name="due"></label>
+  <label>Tags <input name="tags" placeholder="{{ 'added to the meeting tags' if meeting_id else 'comma separated' }}" autocomplete="off"></label>
+  <div class="actions"><button class="primary">Add</button><button type="button" data-toggle="new-todo">Cancel</button></div>
+</form>
+{% endmacro %}
+
+{% macro meeting_fields(m, today, series='') %}
+<label class="wide">Title <input name="title" value="{{ m.title if m }}" required></label>
+<label>Date <input type="date" name="meeting_date" value="{{ m.date if m else today }}" required></label>
+<label>Series (optional) <input name="series" value="{{ (m.series_name or '') if m else series }}" list="series" placeholder="pick one or type a new name"></label>
+<label>Attendees <input name="attendees" value="{{ m.attendees | join(', ') if m }}" placeholder="leave empty to detect from notes"></label>
+<label>Tags <input name="tags" value="{{ m.tags | join(', ') if m }}" placeholder="comma separated" autocomplete="off"></label>
+{% endmacro %}
+
+{% macro delete_meeting_prompt(m) -%}
+Delete “{{ m.title }}” ({{ m.date }}) with its notes and {{ m.todo_count }} TODO{{ 's' if m.todo_count != 1 }}? This cannot be undone.
+{%- endmacro %}
+
+{% macro note(n, here, open=true) %}
+{% if n.status == 'failed' %}
+<div class="error">
+  <span>TODOs were not extracted. {{ n.error }}</span>
+  <form method="post" action="/notes/{{ n.id }}/retry" data-busy="Extracting…">
+    <input type="hidden" name="next" value="{{ here }}"><button>Retry</button>
+  </form>
+</div>
+{% elif n.status != 'done' %}
+<p class="muted">Extracting TODOs… reload in a moment.</p>
+{% endif %}
+<details class="note" {{ 'open' if open }}>
+  <summary>Raw notes ({{ n.source }}, added: {{ n.created_at[:10] | nice_date(today) }})</summary>
+  <pre>{{ n.content }}</pre>
+</details>
+{% endmacro %}
+
+{% macro sync_status(s) %}
+{% if s.running %}
+<p role="status">Syncing… {{ s.imported }} new meeting{{ 's' if s.imported != 1 }}, TODOs extracted from {{ s.processed }}.</p>
+{% elif s.finished and s.imported %}
+<p role="status">Imported {{ s.imported }} new meeting{{ 's' if s.imported != 1 }}. <a href="/meetings">See meetings</a></p>
+{% elif s.finished and not s.errors %}
+<p role="status">No new meetings.</p>
+{% endif %}
+{% for e in s.errors %}<p class="error">{{ e }}</p>{% endfor %}
+{% endmacro %}
+
+{% macro active_switch(i, next) %}
+<form method="post" action="{{ i.url }}/active">
+  <input type="hidden" name="next" value="{{ next }}">
+  <input type="hidden" name="active" value="{{ 'false' if i.active else 'true' }}">
+  <button aria-label="Turn {{ 'off' if i.active else 'on' }} {{ i.name }}">Turn {{ 'off' if i.active else 'on' }}</button>
+</form>
+{% endmacro %}
+
+{% macro reload_button() %}
+<form method="post" action="/settings/reload"><button>Reload settings from .env</button></form>
+{% endmacro %}
+
+{% macro health(h) %}<span class="health {{ h.level }}">{{ h.label }}</span>{% endmacro %}
+
+{% macro meeting_meta(m, series=true) %}
+<span class="meta">
+  <span title="{{ m.date }}">{{ icon("calendar") }}{{ m.date | nice_date(today) }}</span>
+  {% if series and m.series_name %}<a href="/series/{{ m.series_id }}">{{ icon("repeat") }}{{ m.series_name }}</a>{% endif %}
+  {% for name in m.attendees %}{{ person(name) }}{% endfor %}
+  {% for name in m.tags %}{{ tag(name) }}{% endfor %}
+</span>
+{% endmacro %}

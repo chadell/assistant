@@ -1,0 +1,35 @@
+{% import "macros.html" as ui with context %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}TODOs{% endblock %} · Assistant</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
+  <script src="/static/app.js?v={{ asset_version }}" defer></script>
+  {% block head %}{% endblock %}
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><img src="/static/logo.svg" alt="" width="30" height="30">Assistant</a>
+  <nav>
+    {% for url, label in [("/", "TODOs"), ("/meetings", "Meetings"), ("/series", "Series"), ("/tags", "Tags"), ("/settings", "Settings")] %}
+    <a href="{{ url }}" {% if request.url.path == url or (url != "/" and request.url.path.startswith(url ~ "/")) %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form method="post" action="/sync"><button title="Import from all active integrations">Sync</button></form>
+  <a class="button primary" href="/meetings/new">+ Meeting</a>
+</header>
+<main>
+{% if not config.user_name %}
+<p class="error">Your name is not set, so TODOs assigned to you by name will not show as yours. Set ASSISTANT_USER_NAME in .env, then reload the settings on the <a href="/settings">Settings</a> page.</p>
+{% endif %}
+{% block main %}{% endblock %}</main>
+<script type="application/json" id="tag-colors">{{ tag_colors | tojson }}</script>
+<datalist id="owners">
+  <option value="{{ ME }}">{% for o in owners if o != ME %}<option value="{{ o }}">{% endfor %}
+</datalist>
+<datalist id="series">{% for s in all_series %}<option value="{{ s.name }}">{% endfor %}</datalist>
+</body>
+</html>

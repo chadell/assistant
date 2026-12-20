@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ meeting.title }}{% endblock %}
+{% block main %}
+<h1>{{ meeting.title }}</h1>
+{{ ui.meeting_meta(meeting) }}
+<details class="card">
+  <summary>Edit details</summary>
+  <form method="post" action="/meetings/{{ meeting.id }}" class="grid">
+    {{ ui.meeting_fields(meeting, today) }}
+    <div class="actions">
+      <button class="primary">Save</button>
+      <button class="danger" formaction="/meetings/{{ meeting.id }}/delete" formnovalidate data-confirm="{{ ui.delete_meeting_prompt(meeting) | trim }}">Delete meeting</button>
+    </div>
+  </form>
+</details>
+<div class="title"><h2>TODOs</h2>{{ ui.add_todo_button() }}</div>
+{{ ui.todo_form(here, ME, meeting.id) }}
+{{ ui.todo_list(todos, here, today, ME, show_meeting=false) }}
+{% if not todos %}<p class="muted">No TODOs in this meeting.</p>{% endif %}
+<h2>Notes</h2>
+{% for n in meeting.notes %}{{ ui.note(n, here) }}{% endfor %}
+<details class="card" {{ 'open' if not meeting.notes }}>
+  <summary>Add notes</summary>
+  <form method="post" action="/meetings/{{ meeting.id }}/notes" data-busy="Extracting…">
+    <label>Notes <textarea name="notes" rows="14" required placeholder="Paste the meeting notes or summary"></textarea></label>
+    <div class="actions"><button class="primary">Add and extract TODOs</button></div>
+  </form>
+</details>
+{% endblock %}

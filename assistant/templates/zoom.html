@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Zoom{% endblock %}
+{% set s = sync.status %}
+{% set h = sync.health %}
+{% block head %}{% if sync.busy %}<meta http-equiv="refresh" content="2;url=/settings/zoom">{% endif %}{% endblock %}
+{% block main %}
+<p class="muted"><a href="/settings">Settings</a></p>
+<h1>Zoom</h1>
+<p>{{ ui.health(h) }}</p>
+{% if h.level == "bad" and zoom.connected %}<p class="problem">{{ h.detail }}</p>{% endif %}
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if not zoom.configured %}
+<p>Zoom is not set up yet. Create a small private app in your Zoom account with the steps below. You do not need to publish it.</p>
+{{ ui.reload_button() }}
+{% elif not zoom.connected %}
+<p>Connect your Zoom account to import the summaries of meetings you host.</p>
+<form method="post" action="/settings/zoom/connect"><button class="primary">Connect Zoom</button></form>
+{% else %}
+{{ ui.sync_status(s) }}
+{% if not sync.active %}
+<p>Zoom is off, so it will not sync.</p>
+{% elif not s.running %}
+<form method="post" action="/settings/zoom/sync" class="filters">
+  <label>Summaries created since <input type="date" name="since" value="{{ since }}" max="{{ today }}" required></label>
+  <button class="primary">Sync now</button>
+</form>
+{% endif %}
+<div class="actions">
+  {% if sync.active %}<form method="post" action="/settings/zoom/check"><button>Check connection</button></form>{% endif %}
+  {{ ui.active_switch(sync, sync.url) }}
+</div>
+<p class="muted">Only meetings you host are available. Each one is imported once, so meetings you delete here do not come back.</p>
+<form method="post" action="/settings/zoom/disconnect"><button class="danger" data-confirm="Disconnect Zoom? Imported meetings are kept.">Disconnect</button></form>
+{% endif %}
+<details class="card steps" {{ "open" if not zoom.configured }}>
+  <summary>How to set up Zoom</summary>
+  <p>Zoom requires a paid plan (Pro or higher) with "Meeting Summary with AI Companion" turned on. A free account can connect, but not import summaries.</p>
+  <h2>1. Create the Zoom app</h2>
+  <ol>
+    <li>Sign in to <a href="https://marketplace.zoom.us/" target="_blank" rel="noopener">marketplace.zoom.us</a> with the account that hosts your meetings.</li>
+    <li>Select <b>Developer</b> in the lower left, then <b>Develop &gt; Build an app &gt; General app &gt; Create</b>. If Developer is missing, ask your Zoom admin for the "Zoom for developers" role.</li>
+    <li>On <b>Basic Info</b>, name the app and choose <b>User-managed</b>.</li>
+    <li>Under <b>App Credentials</b>, turn on <b>Use Public Client OAuth</b>.</li>
+    <li>Under <b>OAuth information</b>, enter this as the <b>PKCE OAuth Redirect URL</b> and in the <b>OAuth allow lists</b>, exactly as written: <code>http://127.0.0.1/zoom/callback</code></li>
+    <li>On <b>Scopes</b>, add <code>meeting:read:list_summaries</code> and <code>meeting:read:summary</code>.</li>
+  </ol>
+  <h2>2. Add it to the assistant</h2>
+  <ol>
+    <li>Copy the <b>Public Client ID</b> for <b>Development</b>. Zoom shows two IDs: the one labelled just "Client ID", next to the Client Secret, is the wrong one.</li>
+    <li>Add it to the <code>.env</code> file: <code>ZOOM_CLIENT_ID=your-public-client-id</code></li>
+    <li>Select <b>Reload settings from .env</b>, come back to this page, and select <b>Connect Zoom</b>.</li>
+  </ol>
+  <h2>If something goes wrong</h2>
+  <ul>
+    <li><b>Invalid redirect (4,700):</b> check the address above (no <code>localhost</code>, port, or final slash) and that you copied the <em>Public</em> Client ID.</li>
+    <li><b>The regular OAuth Redirect URL field requires HTTPS:</b> enter a placeholder such as <code>https://example.com</code>. The assistant does not use it.</li>
+    <li><b>Work account with Okta or other SSO:</b> choose SSO on Zoom's sign-in page. Your Zoom admin may need to approve the app. See the README.</li>
+    <li><b>A meeting is missing:</b> only meetings you host, with a summary, can be imported. Try an earlier date.</li>
+  </ul>
+</details>
+{% endblock %}

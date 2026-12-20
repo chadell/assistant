@@ -1,0 +1,407 @@
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlencode, urlsplit
+
+from fastapi import FastAPI, Form, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import db, display, extract
+from .config import Config, load_config
+from .health import Monitor
+from .people import ME, clean_owner, split_list
+from .service import process_note
+from .sync import ZoomSync
+from .zoom import Zoom, ZoomError
+
+HERE = Path(__file__).parent
+Text = Annotated[str, Form()]
+Tags = Annotated[list[str], Query()]
+
+
+def required(value: str, label: str) -> str:
+    if not (value := value.strip()):
+        raise HTTPException(422, f"{label} is required.")
+    return value
+
+
+def iso_date(value: str, label: str) -> str:
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise HTTPException(422, f"{label} must be a valid date.") from None
+
+
+def back(target: str) -> RedirectResponse:
+    """Redirect after a form post, only ever to a path in this app."""
+    safe = target.startswith("/") and not target.startswith("//") and "\\" not in target
+    return RedirectResponse(target if safe else "/", status_code=303)
+
+
+def create_app(config: Config, load: Callable[[], Config] = load_config) -> FastAPI:
+    """`load` reads the settings again when the user asks for it."""
+    db.init(config.db_path)
+
+    def recognise_user():
+        """Find the user in TODOs saved before their name was set or changed."""
+        with db.connect(config.db_path) as conn:
+            db.rewrite_owners(conn, lambda owner: clean_owner(owner, config.user_name))
+
+    recognise_user()
+    zoom = Zoom(config)
+    sync = ZoomSync(config, zoom)
+    all_integrations = [sync]
+    claude = Monitor(lambda: extract.check_claude(config), extract.ExtractionError)
+    app = FastAPI(title="Assistant", docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters |= {
+        "initials": display.initials, "person_color": display.person_color, "nice_date": display.nice_date,
+    }
+
+    @app.middleware("http")
+    async def same_origin_only(request: Request, call_next):
+        # There is no login, so stop other websites from posting forms to this app.
+        origin = request.headers.get("origin")
+        if request.method == "POST" and origin and urlsplit(origin).netloc != request.headers.get("host"):
+            return PlainTextResponse("Cross-site request blocked.", status_code=403)
+        return await call_next(request)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    def connect():
+        return db.connect(config.db_path)
+
+    def render(request: Request, name: str, status_code: int = 200, **context):
+        with connect() as conn:
+            shared = {
+                "all_tags": db.list_tags(conn),
+                "all_series": db.list_series(conn),
+                "owners": db.list_owners(conn),
+            }
+        shared["tag_colors"] = {t["name"]: t["color"] for t in shared["all_tags"]}
+        here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        context = {"config": config, "today": date.today().isoformat(), "here": here, "ME": ME,
+                   # Changes with the files, so browsers never use an outdated style or script.
+                   "asset_version": int(max(f.stat().st_mtime for f in (HERE / "static").iterdir())),
+                   "zoom": zoom, "sync": sync, "integrations": all_integrations, "claude": claude, **shared, **context}
+        return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+    @app.exception_handler(StarletteHTTPException)
+    def http_error(request: Request, error: StarletteHTTPException):
+        if error.status_code == 404:
+            title, message = "Page not found", "This page does not exist, or the item was deleted."
+        else:
+            title, message = "That did not work", error.detail
+        return render(request, "error.html", error.status_code, title=title, message=message)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_request(request: Request, error: RequestValidationError):
+        fields = ", ".join(sorted({str(e["loc"][-1]).replace("_", " ") for e in error.errors()}))
+        message = f"Some information is missing or not valid: {fields}."
+        return render(request, "error.html", 422, title="That did not work", message=message)
+
+    def found(item):
+        if item is None:
+            raise HTTPException(404, "Not found")
+        return item
+
+    def tag_links(path: str, selected: list[str], **params) -> dict[str, str]:
+        """For each tag, the URL that toggles it while keeping the other filters."""
+        with connect() as conn:
+            names = [t["name"] for t in db.list_tags(conn)]
+        links = {}
+        for name in names:
+            tags = [t for t in selected if t != name] if name in selected else [*selected, name]
+            links[name] = f"{path}?{urlencode({**params, 'tag': tags}, doseq=True)}"
+        return links
+
+    # --- TODOs ---
+
+    @app.get("/")
+    def home(request: Request, owner: str = "mine", status: str = "open", tag: Tags = []):
+        # "owner" is mine, others, unassigned, all, or "person:<name>".
+        views = {
+            "mine": {"owner": ME},
+            "others": {"others": ME},
+            "unassigned": {"unassigned": True},
+            "all": {},
+        }
+        who = views.get(owner, {"owner": owner.removeprefix("person:")})
+        status = status if status in ("open", "done", "all") else "open"
+        with connect() as conn:
+            todos = db.list_todos(conn, status=status, tags=tag, **who)
+            counts = {
+                name: len(db.list_todos(conn, status=status, tags=tag, **filters)) for name, filters in views.items()
+            }
+
+        def link(**changes) -> str:
+            return "/?" + urlencode({"owner": owner, "status": status, "tag": tag, **changes}, doseq=True)
+
+        return render(
+            request, "home.html", groups=display.group_todos(todos, date.today().isoformat()), owner=owner,
+            status=status, selected=tag, counts=counts, link=link,
+            tag_links=tag_links("/", tag, owner=owner, status=status),
+        )
+
+    @app.post("/todos")
+    def create_todo(
+        text: Text, owner: Text = ME, due: Text = "", tags: Text = "", next: Text = "/",
+        meeting_id: Annotated[int | None, Form()] = None,
+    ):
+        text = required(text, "Text")
+        due = iso_date(due, "Deadline") if due else None
+        with connect() as conn:
+            names = split_list(tags)
+            if meeting_id is not None:
+                names += found(db.get_meeting(conn, meeting_id))["tags"]
+            db.add_todo(conn, text, clean_owner(owner, config.user_name), due, meeting_id, names)
+        return back(next)
+
+    @app.post("/todos/{todo_id}")
+    def update_todo(todo_id: int, text: Text, owner: Text = "", due: Text = "", tags: Text = "", next: Text = "/"):
+        values = (required(text, "Text"), clean_owner(owner, config.user_name), iso_date(due, "Deadline") if due else None)
+        with connect() as conn:
+            if not conn.execute(
+                "UPDATE todos SET text = ?, owner = ?, due = ? WHERE id = ?", (*values, todo_id)
+            ).rowcount:
+                raise HTTPException(404, "Not found")
+            db.set_tags(conn, "todo", todo_id, split_list(tags))
+        return back(next)
+
+    @app.post("/todos/{todo_id}/toggle")
+    def toggle_todo(todo_id: int, next: Text = "/"):
+        with connect() as conn:
+            conn.execute(
+                "UPDATE todos SET done_at = CASE WHEN done_at IS NULL THEN CURRENT_TIMESTAMP END WHERE id = ?",
+                (todo_id,),
+            )
+        return back(next)
+
+    @app.post("/todos/{todo_id}/delete")
+    def delete_todo(todo_id: int, next: Text = "/"):
+        with connect() as conn:
+            conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+        return back(next)
+
+    # --- Meetings ---
+
+    @app.get("/meetings")
+    def meetings(request: Request, q: str = "", tag: Tags = []):
+        with connect() as conn:
+            items = db.list_meetings(conn, search=q.strip(), tags=tag)
+        return render(
+            request, "meetings.html", meetings=items, q=q, selected=tag, tag_links=tag_links("/meetings", tag, q=q)
+        )
+
+    @app.get("/meetings/new")
+    def new_meeting(request: Request, series: str = ""):
+        return render(request, "meeting_new.html", series=series)
+
+    @app.post("/meetings")
+    def create_meeting(
+        title: Text, meeting_date: Text, series: Text = "", attendees: Text = "", tags: Text = "", notes: Text = ""
+    ):
+        note_id = None
+        with connect() as conn:
+            meeting_id = db.save_meeting(
+                conn, title=required(title, "Title"), date=iso_date(meeting_date, "Date"),
+                series=series.strip(), attendees=split_list(attendees), tags=split_list(tags),
+            )
+            if notes.strip():
+                note_id = db.add_note(conn, meeting_id, notes)
+        if note_id:
+            process_note(config, note_id)
+        return back(f"/meetings/{meeting_id}")
+
+    @app.get("/meetings/{meeting_id}")
+    def meeting(request: Request, meeting_id: int):
+        with connect() as conn:
+            item = found(db.get_meeting(conn, meeting_id))
+            todos = db.list_todos(conn, status="all", meeting_id=meeting_id)
+        return render(request, "meeting.html", meeting=item, todos=todos)
+
+    @app.post("/meetings/{meeting_id}")
+    def update_meeting(
+        meeting_id: int, title: Text, meeting_date: Text, series: Text = "", attendees: Text = "", tags: Text = ""
+    ):
+        with connect() as conn:
+            found(db.get_meeting(conn, meeting_id))
+            db.save_meeting(
+                conn, meeting_id=meeting_id, title=required(title, "Title"), date=iso_date(meeting_date, "Date"),
+                series=series.strip(), attendees=split_list(attendees), tags=split_list(tags),
+            )
+        return back(f"/meetings/{meeting_id}")
+
+    @app.post("/meetings/{meeting_id}/notes")
+    def add_notes(meeting_id: int, notes: Text):
+        required(notes, "Notes")
+        with connect() as conn:
+            found(db.get_meeting(conn, meeting_id))
+            note_id = db.add_note(conn, meeting_id, notes)
+        process_note(config, note_id)
+        return back(f"/meetings/{meeting_id}")
+
+    @app.post("/notes/{note_id}/retry")
+    def retry_note(note_id: int, next: Text = "/"):
+        process_note(config, note_id)
+        return back(next)
+
+    @app.post("/meetings/{meeting_id}/delete")
+    def delete_meeting(meeting_id: int, next: Text = "/meetings"):
+        with connect() as conn:
+            db.delete_meeting(conn, meeting_id)
+        return back(next)
+
+    # --- Settings and integrations ---
+
+    @app.get("/settings")
+    def settings(request: Request, message: str = ""):
+        text = {
+            "reloaded": "Settings reloaded.",
+            "port": "Settings reloaded. The new port is used after you restart the assistant.",
+            "none": "Nothing to sync: no integration is both active and connected.",
+        }.get(message, "")
+        for integration in all_integrations:
+            integration.ensure_checked()
+        claude.ensure_checked()
+        return render(request, "settings.html", message=text)
+
+    @app.get("/integrations")
+    @app.get("/integrations/zoom")
+    def old_addresses():
+        return RedirectResponse("/settings", status_code=308)
+
+    @app.post("/settings/claude/check")
+    def claude_check():
+        claude.check()
+        return back("/settings")
+
+    @app.post("/sync")
+    def sync_all():
+        ready = [i for i in all_integrations if i.ready]
+        for integration in ready:
+            integration.start()
+        return back("/settings" if ready else "/settings?message=none")
+
+    @app.post("/settings/reload")
+    def reload_settings():
+        try:
+            new = load()
+        except ValueError as e:
+            raise HTTPException(422, f"The settings were not changed. {e}") from None
+        config.update(new)
+        recognise_user()
+        for integration in all_integrations:
+            integration.check()
+        claude.check()
+        return back(f"/settings?message={'port' if new.port != config.port else 'reloaded'}")
+
+    @app.post("/settings/zoom/active")
+    def zoom_active(active: Annotated[bool, Form()], next: Text = "/settings"):
+        sync.active = active
+        sync.check()
+        return back(next)
+
+    def zoom_page(request: Request, error: str = ""):
+        return render(request, "zoom.html", error=error, since=sync.default_since().isoformat())
+
+    @app.get("/settings/zoom")
+    def zoom_home(request: Request):
+        sync.ensure_checked()
+        return zoom_page(request)
+
+    @app.post("/settings/zoom/connect")
+    def zoom_connect():
+        if not zoom.configured:
+            return back("/settings/zoom")
+        return RedirectResponse(zoom.authorize_url(), status_code=303)
+
+    # This address is registered in the Zoom app, so changing it breaks existing setups.
+    @app.get("/zoom/callback")
+    def zoom_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        if error or not code:
+            return zoom_page(request, f"Zoom did not approve the connection ({error or 'no code returned'}).")
+        try:
+            zoom.finish_sign_in(code, state)
+        except ZoomError as e:
+            return zoom_page(request, str(e))
+        sync.check()
+        return back("/settings/zoom")
+
+    @app.post("/settings/zoom/disconnect")
+    def zoom_disconnect():
+        zoom.disconnect()
+        sync.check()
+        return back("/settings/zoom")
+
+    @app.post("/settings/zoom/check")
+    def zoom_check():
+        sync.check()
+        return back("/settings/zoom")
+
+    @app.post("/settings/zoom/sync")
+    def zoom_sync(since: Text = ""):
+        start = date.fromisoformat(iso_date(since, "Date")) if since else None
+        sync.start(start)
+        return back("/settings/zoom")
+
+    # --- Series ---
+
+    @app.get("/series")
+    def series_list(request: Request):
+        return render(request, "series_list.html")
+
+    @app.get("/series/{series_id}")
+    def series_detail(request: Request, series_id: int):
+        with connect() as conn:
+            item = found(conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone())
+            items = db.list_meetings(conn, series_id=series_id)
+            todos = db.list_todos(conn, status="all", series_id=series_id)
+        return render(request, "series.html", series=item, meetings=items, todos=todos)
+
+    @app.post("/series/{series_id}")
+    def rename_series(series_id: int, name: Text):
+        name = required(name, "Name")
+        with connect() as conn:
+            if conn.execute("SELECT 1 FROM series WHERE name = ? AND id != ?", (name, series_id)).fetchone():
+                raise HTTPException(409, "Another series already has that name.")
+            conn.execute("UPDATE series SET name = ? WHERE id = ?", (name, series_id))
+        return back(f"/series/{series_id}")
+
+    @app.post("/series/{series_id}/delete")
+    def delete_series(series_id: int):
+        with connect() as conn:
+            conn.execute("DELETE FROM series WHERE id = ?", (series_id,))
+        return back("/series")
+
+    # --- Tags ---
+
+    @app.get("/tags")
+    def tags_page(request: Request):
+        return render(request, "tags.html", colors=display.COLORS)
+
+    @app.post("/tags/{tag_id}")
+    def update_tag(tag_id: int, name: Text, color: Text):
+        names = split_list(name)
+        if len(names) != 1:
+            raise HTTPException(422, "Enter one tag name, without commas.")
+        if color not in display.COLORS:
+            raise HTTPException(422, "Choose one of the listed colours.")
+        with connect() as conn:
+            db.update_tag(conn, tag_id, names[0], color)
+        return back("/tags")
+
+    @app.post("/tags/{tag_id}/delete")
+    def delete_tag(tag_id: int):
+        with connect() as conn:
+            conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+        return back("/tags")
+
+    return app

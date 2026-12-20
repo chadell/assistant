@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="title"><h1>TODOs</h1>{{ ui.add_todo_button() }}</div>
+{{ ui.todo_form(here, ME) }}
+<div class="filters">
+  <nav class="segments" aria-label="Owner">
+    {% for value, label in [("mine", "Mine"), ("others", "Everyone else"), ("unassigned", "Unassigned"), ("all", "All")] %}
+    <a href="{{ link(owner=value) }}" {% if owner == value %}aria-current="true"{% endif %}>{{ label }} <span class="count">{{ counts[value] }}</span></a>
+    {% endfor %}
+  </nav>
+  <nav class="segments" aria-label="Status">
+    {% for value in ["open", "done", "all"] %}
+    <a href="{{ link(status=value) }}" {% if status == value %}aria-current="true"{% endif %}>{{ value | capitalize }}</a>
+    {% endfor %}
+  </nav>
+  {% if owners | reject("equalto", ME) | list %}
+  <form method="get">
+    <input type="hidden" name="status" value="{{ status }}">
+    {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
+    <select name="owner" data-autosubmit aria-label="Person">
+      <option value="mine">One person…</option>
+      {% for o in owners if o != ME %}
+      <option value="person:{{ o }}" {{ 'selected' if owner == 'person:' ~ o }}>{{ o }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button>Filter</button></noscript>
+  </form>
+  {% endif %}
+</div>
+{{ ui.tag_filter(tag_links, selected) }}
+{% for name, todos in groups %}
+<h2 class="group {{ 'overdue' if name == 'Overdue' }}">{{ name }} <span class="count">{{ todos | length }}</span></h2>
+{{ ui.todo_list(todos, here, today, ME) }}
+{% else %}
+<div class="blank">
+  <img src="/static/logo.svg" alt="" width="48" height="48">
+  <p>{{ "Nothing matches these filters." if selected or status != "open" or owner != "mine" else "You have nothing to do. Enjoy it, or add a meeting to find more." }}</p>
+</div>
+{% endfor %}
+{% endblock %}

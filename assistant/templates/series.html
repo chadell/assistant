@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}{{ series.name }}{% endblock %}
+{% block main %}
+<h1>{{ series.name }}</h1>
+<p><a class="button" href="/meetings/new?series={{ series.name | urlencode }}">+ Meeting in this series</a></p>
+<h2>Open TODOs</h2>
+{% set open = todos | rejectattr('done_at') | list %}
+{{ ui.todo_list(open, here, today, ME) }}
+{% if not open %}<p class="muted">Nothing open.</p>{% endif %}
+{% set done = todos | selectattr('done_at') | list %}
+{% if done %}<details class="card"><summary>Done ({{ done | length }})</summary>{{ ui.todo_list(done, here, today, ME) }}</details>{% endif %}
+<h2>History</h2>
+{% for m in meetings %}
+<section class="card">
+  <h3><a href="/meetings/{{ m.id }}">{{ m.title }}</a></h3>
+  {{ ui.meeting_meta(m, series=false) }}
+  {% set latest = loop.first %}
+  {% for n in m.notes %}{{ ui.note(n, here, open=latest) }}{% else %}<p class="muted">No notes yet.</p>{% endfor %}
+</section>
+{% else %}<p class="muted">No meetings in this series.</p>{% endfor %}
+<details class="card">
+  <summary>Edit series</summary>
+  <form method="post" action="/series/{{ series.id }}">
+    <label>Name <input name="name" value="{{ series.name }}" required></label>
+    <div class="actions">
+      <button class="primary">Save</button>
+      <button class="danger" formaction="/series/{{ series.id }}/delete" formnovalidate data-confirm="Delete this series? Its meetings are kept.">Delete series</button>
+    </div>
+  </form>
+</details>
+{% endblock %}
