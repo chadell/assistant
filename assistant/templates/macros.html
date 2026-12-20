@@ -48,14 +48,15 @@
     </details>
     <details id="todo-{{ t.id }}">
       <summary title="Notes and details">
-        <span class="text">{{ t.text }}</span>{{ icon("pencil") }}
+        <span class="text" title="{{ t.text }}">{{ t.text }}</span>
         <span class="meta">
-          {% if t.due %}<span class="due {{ 'alert' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("warning" if late else "clock") }}{{ t.due | overdue_by(today) if late else t.due | nice_date(today) }}</span>{% endif %}
+          {% if t.tags %}<span class="row-tags">{% for name in t.tags %}{{ tag(name) }}{% endfor %}</span>{% endif %}
           {% if not t.owner %}<span class="person"><span class="avatar nobody" aria-hidden="true">?</span>Unassigned</span>{% elif t.owner != ME %}{{ person(t.owner) }}{% endif %}
-          {% for name in t.tags %}{{ tag(name) }}{% endfor %}
-          {% if show_meeting and t.meeting_id %}<a href="/meetings/{{ t.meeting_id }}" title="{{ t.meeting_date }}">{{ icon("calendar") }}{{ t.meeting_title }}, {{ t.meeting_date | nice_date(today) }}</a>{% endif %}
+          {% if t.notes %}{% set label = (t.notes | length) ~ (" note" if t.notes | length == 1 else " notes") %}<span class="latest" role="img" aria-label="{{ label }}" title="{{ label }}. {{ t.notes[0].day | nice_date(today) }}: {{ t.notes[0].content }}">{{ icon("note") }}{{ t.notes | length }}</span>{% endif %}
+          {% if show_meeting and t.meeting_id %}{% set label = t.meeting_title ~ ", " ~ (t.meeting_date | nice_date(today)) %}<a class="from" href="/meetings/{{ t.meeting_id }}" aria-label="Meeting: {{ label }}" title="{{ label }}">{{ icon("calendar") }}</a>{% endif %}
+          <span class="when-due">{% if t.due %}<span class="due {{ 'alert' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("warning" if late else "clock") }}{{ t.due | overdue_by(today) if late else t.due | nice_date(today) }}</span>{% endif %}</span>
         </span>
-        {% if t.notes %}<span class="latest">{{ icon("note") }}<span>{{ t.notes[0].day | nice_date(today) }}: {{ t.notes[0].content }}</span>{% if t.notes | length > 1 %}<span class="count">{{ t.notes | length }} notes</span>{% endif %}</span>{% endif %}
+        {{ icon("pencil") }}
       </summary>
       <section class="progress" aria-label="Notes">
         <form method="post" action="/todos/{{ t.id }}/notes">

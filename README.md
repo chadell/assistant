@@ -6,7 +6,7 @@ A local web app that turns meeting notes into one list of TODOs.
 - The main page shows your open TODOs. Filter by tag, owner or status, or add one by hand.
 - Meetings can belong to a series (e.g. a 1:1), which shows its TODOs and the full notes of every occurrence.
 - TODOs inherit their meeting's tags, and can be changed afterwards. Each tag gets a random colour that you can change on the Tags page.
-- Click a TODO to add dated notes on how it is going. The latest one shows in the list.
+- Click a TODO to add dated notes on how it is going. Hover over the note icon in the list to read the latest one.
 - Each TODO has a low, medium or high priority; click its icon to change it. New ones are medium.
 - TODOs without a deadline get one 14 days after they are added. Change this under **Settings > Default deadline**.
 - **Timeline** on the TODOs page shows the deadlines of the next three months.
@@ -125,6 +125,6 @@ To restore a backup, quit the assistant, replace `data/assistant.db` with a copy
 | `assistant/display.py` | Colours, friendly dates and grouping |
 | `assistant/config.py` | Settings from `.env` |
 
-Run the tests with `uv run pytest`. They never call Claude.
+Run the tests with `uv run pytest`. They never call Claude. GitHub also runs them on every push to `main` and on pull requests.
 
 Ideas for later are in [IDEAS.md](IDEAS.md).

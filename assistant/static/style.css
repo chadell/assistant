@@ -105,10 +105,7 @@ h2 + .todos { margin-top: .5rem; }
 .todos > li { display: flex; gap: .8rem; }
 .todos > li:hover { border-color: var(--field-line); }
 .todos > li.done { background: none; }
-.todos summary { display: grid; grid-template-columns: 1fr auto; gap: .2rem .75rem; align-items: start; }
-.todos summary > .icon { color: var(--muted); margin: .25rem 0 0; }
 .todos summary:hover > .icon { color: var(--text); }
-.todos .meta { grid-column: 1 / -1; }
 .text { overflow-wrap: anywhere; }
 .due { font-weight: 600; }
 .soon { background: var(--brand); color: var(--on-brand); border-radius: 1rem; padding: .1rem .6rem; }
@@ -129,11 +126,7 @@ form.filters { align-items: end; }
 [hidden] { display: none !important; }
 
 /* Progress notes on a TODO */
-.todos .latest { grid-column: 1 / -1; display: flex; align-items: center; gap: .5rem; min-width: 0; color: var(--muted); font-size: .875rem; }
-.latest .icon { margin: 0; }
-.latest > span:not(.count) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .todos details { min-width: 0; }
-[open] > summary .latest { display: none; }
 .progress { margin: .9rem 0; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
 .progress > form button { margin-top: .5rem; }
 .progress ol { list-style: none; padding: 0; margin: .9rem 0 0; }
@@ -214,3 +207,31 @@ header nav .alert { font-size: .75rem; padding: .05rem .45rem; }
 .bin:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
 .toast { position: fixed; z-index: 2; left: 50%; bottom: 1.5rem; transform: translateX(-50%); display: flex; gap: 1rem; align-items: center; width: max-content; max-width: calc(100vw - 2rem); padding: .6rem .7rem .6rem 1.1rem; background: var(--text); color: var(--bg); border-radius: 12px; box-shadow: 0 6px 24px #0006; }
 .toast button { background: var(--brand); border-color: var(--brand); color: var(--on-brand); font-weight: 600; }
+
+.theme { display: grid; place-items: center; padding: .4rem; border-color: transparent; background: none; color: var(--muted); }
+.theme:hover { color: var(--text); }
+.theme .icon { width: 1.35rem; height: 1.35rem; margin: 0; }
+
+/* Each TODO takes one row until it is opened. */
+ul.todos { margin: .5rem 0; }
+.todos > li { padding: .4rem .8rem; margin-bottom: .35rem; gap: .6rem; }
+.todos summary { display: flex; align-items: center; gap: .9rem; min-height: 1.5rem; }
+.todos summary > .icon { color: var(--muted); margin: 0; }
+.todos summary > .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todos [open] > summary > .text { white-space: normal; }
+.todos summary > .meta { flex: none; flex-wrap: nowrap; gap: .75rem; white-space: nowrap; }
+.todos > li > form { display: flex; align-items: start; }
+.row-tags { display: flex; gap: .3rem; max-width: 15rem; overflow: hidden; }
+.latest { display: inline-flex; align-items: center; }
+.latest .icon { margin-right: .2rem; }
+.from { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; }
+.from .icon { margin: 0; width: 1.1rem; height: 1.1rem; }
+.when-due { min-width: 7.4rem; }
+.when-due .due:not(.alert, .soon) { padding: 0 .6rem; }
+.paper .todos .meta { flex-wrap: wrap; }
+@media (max-width: 40rem) {
+  .todos summary { flex-wrap: wrap; gap: .2rem .75rem; }
+  .todos summary > .text { flex-basis: 70%; }
+  .todos summary > .meta { order: 1; flex: 1 1 100%; flex-wrap: wrap; }
+  .when-due { min-width: 0; }
+}

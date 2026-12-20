@@ -71,7 +71,7 @@ def test_series_shows_all_todos_and_raw_notes(client, fake_extract):
     new_meeting(client, notes="second notes", series="dana 1:1", meeting_date="2026-01-12")
     page = client.get("/series/1").text
     assert "first notes" in page and "second notes" in page
-    assert page.count('<span class="text">Send the budget') == 2
+    assert page.count('>Send the budget</span>') == 2
 
 
 def test_manual_attendees_are_kept(client, config, fake_extract):

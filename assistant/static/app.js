@@ -76,3 +76,13 @@ document.addEventListener("keydown", (e) => {
   const menu = e.key === "Escape" && document.querySelector(".prio[open]");
   if (menu) { menu.open = false; menu.querySelector("summary").focus(); }
 });
+
+// Swap light and dark. Choosing what the computer already uses goes back to following it.
+document.getElementById("theme").addEventListener("click", () => {
+  const root = document.documentElement;
+  const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const next = (root.style.colorScheme || system) === "dark" ? "light" : "dark";
+  if (next === system) localStorage.removeItem("theme");
+  else localStorage.setItem("theme", next);
+  root.style.colorScheme = next === system ? "" : next;
+});
