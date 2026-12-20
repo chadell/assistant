@@ -6,6 +6,8 @@ A local web app that turns meeting notes into one list of TODOs.
 - The main page shows your open TODOs. Filter by tag, owner or status, or add one by hand.
 - Meetings can belong to a series (e.g. a 1:1), which shows its TODOs and the full notes of every occurrence.
 - TODOs inherit their meeting's tags, and can be changed afterwards. Each tag gets a random colour that you can change on the Tags page.
+- Click a TODO to add dated notes on how it is going. The latest one shows in the list.
+- **PDF** on the TODOs page opens a version of the filtered list to save and share. Progress notes are left out unless you include them.
 
 ## Run
 
@@ -101,6 +103,11 @@ Clicking it starts the assistant and opens the page; quitting it stops the serve
 Data stays in the local database, except that the notes you add, with the meeting's title, date
 and attendees and your name, are sent to the Claude API. The app has no login and only listens on this machine.
 
+## Start again
+
+**Settings > Danger zone** deletes all meetings, notes, TODOs, series and tags, and disconnects Zoom. It keeps `.env` and, unless you untick it, saves a backup in `data/`.
+To restore a backup, quit the assistant, replace `data/assistant.db` with a copy of the backup file, and open it again. Zoom needs connecting again.
+
 ## Code
 
 | File | Purpose |
@@ -116,3 +123,5 @@ and attendees and your name, are sent to the Claude API. The app has no login an
 | `assistant/config.py` | Settings from `.env` |
 
 Run the tests with `uv run pytest`. They never call Claude.
+
+Ideas for later are in [IDEAS.md](IDEAS.md).

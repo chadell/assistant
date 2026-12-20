@@ -12,7 +12,7 @@
 </head>
 <body>
 <header>
-  <a class="brand" href="/"><img src="/static/logo.svg" alt="" width="30" height="30">Assistant</a>
+  <a class="brand" href="/" title="Home"><img src="/static/logo.svg" alt="Assistant home" width="34" height="34"></a>
   <nav>
     {% for url, label in [("/", "TODOs"), ("/meetings", "Meetings"), ("/series", "Series"), ("/tags", "Tags"), ("/settings", "Settings")] %}
     <a href="{{ url }}" {% if request.url.path == url or (url != "/" and request.url.path.startswith(url ~ "/")) %}aria-current="page"{% endif %}>{{ label }}</a>
@@ -22,6 +22,9 @@
   <a class="button primary" href="/meetings/new">+ Meeting</a>
 </header>
 <main>
+{% if outdated %}
+<p class="error" role="status">The assistant was updated while it was running. Quit it and open it again, or some things will not work.</p>
+{% endif %}
 {% if not config.user_name %}
 <p class="error">Your name is not set, so TODOs assigned to you by name will not show as yours. Set ASSISTANT_USER_NAME in .env, then reload the settings on the <a href="/settings">Settings</a> page.</p>
 {% endif %}

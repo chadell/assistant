@@ -85,8 +85,18 @@ UPDATE tags SET color = CASE id % 7 WHEN 0 THEN 'blue' WHEN 1 THEN 'teal' WHEN 2
     WHEN 4 THEN 'cyan' WHEN 5 THEN 'pink' ELSE 'olive' END;
 """
 
+TODO_NOTES = """
+CREATE TABLE todo_notes (
+    id INTEGER PRIMARY KEY,
+    todo_id INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX todo_notes_todo ON todo_notes(todo_id);
+"""
+
 # Append only: the database records how many of these it has applied.
-MIGRATIONS = [SCHEMA, ZOOM_SCHEMA, TAG_COLORS]
+MIGRATIONS = [SCHEMA, ZOOM_SCHEMA, TAG_COLORS, TODO_NOTES]
 
 
 @contextmanager
@@ -113,6 +123,33 @@ def init(path: Path) -> None:
             "UPDATE notes SET status = 'failed', error = 'Interrupted before it finished.' "
             "WHERE status IN ('pending', 'running')"
         )
+
+
+def backup(path: Path, target: Path) -> None:
+    """Copy the database to a new file that only the user can read."""
+    target.touch(mode=0o600, exist_ok=False)
+    with connect(path) as conn:
+        copy = sqlite3.connect(target)
+        try:
+            conn.backup(copy)
+        finally:
+            copy.close()
+
+
+def erase(path: Path) -> bool:
+    """Delete everything. Returns False, changing nothing, while notes are being processed."""
+    with connect(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # Ids start again from 1, so a late result could land in the wrong meeting.
+        if conn.execute("SELECT 1 FROM notes WHERE status IN ('pending', 'running')").fetchone():
+            return False
+        conn.execute("PRAGMA defer_foreign_keys = ON")
+        tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        for table in tables.fetchall():
+            conn.execute(f'DELETE FROM "{table["name"]}"')
+    with connect(path) as conn:
+        conn.execute("VACUUM")  # Otherwise deleted text stays in the file.
+    return True
 
 
 # --- tags -------------------------------------------------------------------
@@ -218,7 +255,17 @@ def list_todos(
             ORDER BY t.done_at IS NOT NULL, t.done_at DESC, t.due IS NULL, t.due, t.id""",
         args,
     ).fetchall()
-    return [{**dict(r), "tags": get_tags(conn, "todo", r["id"])} for r in rows]
+    return [
+        {**dict(r), "tags": get_tags(conn, "todo", r["id"]), "notes": get_todo_notes(conn, r["id"])} for r in rows
+    ]
+
+
+def get_todo_notes(conn, todo_id: int) -> list[sqlite3.Row]:
+    """Progress notes, newest first, with the local date they were written."""
+    return conn.execute(
+        "SELECT id, content, date(created_at, 'localtime') AS day FROM todo_notes WHERE todo_id = ? ORDER BY id DESC",
+        (todo_id,),
+    ).fetchall()
 
 
 def list_owners(conn) -> list[str]:

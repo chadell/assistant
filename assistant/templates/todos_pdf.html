@@ -1,0 +1,53 @@
+{% import "macros.html" as ui with context %}
+<!doctype html>
+<html lang="en" style="color-scheme: light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {# Browsers suggest the title as the file name. #}
+  <title>TODOs {{ who }} {{ today }}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
+</head>
+<body class="paper">
+<div class="toolbar">
+  <a href="{{ home_url }}">Back to TODOs</a>
+  <form method="get">
+    <input type="hidden" name="owner" value="{{ owner }}">
+    <input type="hidden" name="status" value="{{ status }}">
+    {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
+    <label class="option"><input type="checkbox" name="notes" value="true" {{ 'checked' if notes }} onchange="this.form.submit()"> Include progress notes</label>
+  </form>
+  <button class="primary" onclick="print()">Save as PDF</button>
+  <p class="muted">In the print window, choose <strong>Save as PDF</strong> as the destination. To hide the web address, untick <strong>Headers and footers</strong>.</p>
+</div>
+<main>
+<h1>TODOs: {{ who }}</h1>
+<p class="meta"><span>{{ today | nice_date("0001-01-01") }}</span><span>{{ {"open": "Open", "done": "Done", "all": "Open and done"}[status] }}</span>{% for t in selected %}{{ ui.tag(t) }}{% endfor %}</p>
+{% for name, todos in groups %}
+<section>
+<h2 class="group {{ 'overdue' if name == 'Overdue' }}">{{ name }} <span class="count">{{ todos | length }}</span></h2>
+<ul class="todos">
+  {% for t in todos %}
+  <li class="{{ 'done' if t.done_at }}">
+    <span class="box">{{ '✓' if t.done_at }}</span>
+    <div>
+      <span class="text">{{ t.text }}</span>
+      <span class="meta">
+        {% if t.due %}<span class="due {{ 'overdue' if t.due < today and not t.done_at }}">{{ 'Was due' if t.due < today and not t.done_at else 'Due' }} {{ t.due | nice_date("0001-01-01") }}</span>{% endif %}
+        {% if owner in ("others", "all") %}{{ ui.person(me if t.owner == ME else t.owner) if t.owner else "Unassigned" }}{% endif %}
+        {% for tag in t.tags %}{{ ui.tag(tag) }}{% endfor %}
+        {% if t.meeting_id %}<span>{{ t.meeting_title }}, {{ t.meeting_date | nice_date("0001-01-01") }}</span>{% endif %}
+      </span>
+      {% if notes and t.notes %}
+      <ul class="notes">{% for n in t.notes %}<li><span class="muted">{{ n.day | nice_date("0001-01-01") }}:</span> {{ n.content }}</li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+</section>
+{% else %}<p>No TODOs match these filters.</p>{% endfor %}
+</main>
+</body>
+</html>

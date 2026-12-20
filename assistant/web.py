@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
@@ -44,9 +44,14 @@ def back(target: str) -> RedirectResponse:
     return RedirectResponse(target if safe else "/", status_code=303)
 
 
+def code_version() -> float:
+    return max(f.stat().st_mtime for f in HERE.glob("*.py"))
+
+
 def create_app(config: Config, load: Callable[[], Config] = load_config) -> FastAPI:
     """`load` reads the settings again when the user asks for it."""
     db.init(config.db_path)
+    started_with = code_version()
 
     def recognise_user():
         """Find the user in TODOs saved before their name was set or changed."""
@@ -90,6 +95,8 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         context = {"config": config, "today": date.today().isoformat(), "here": here, "ME": ME,
                    # Changes with the files, so browsers never use an outdated style or script.
                    "asset_version": int(max(f.stat().st_mtime for f in (HERE / "static").iterdir())),
+                   # Pages change at once but code only on a restart, so mixing the two can fail.
+                   "outdated": code_version() != started_with,
                    "zoom": zoom, "sync": sync, "integrations": all_integrations, "claude": claude, **shared, **context}
         return templates.TemplateResponse(request, name, context, status_code=status_code)
 
@@ -124,19 +131,23 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
 
     # --- TODOs ---
 
+    # "owner" is one of these, or "person:<name>".
+    views = {
+        "mine": {"owner": ME},
+        "others": {"others": ME},
+        "unassigned": {"unassigned": True},
+        "all": {},
+    }
+
+    def find_todos(conn, owner: str, status: str, tags: list[str]) -> list[dict]:
+        who = views.get(owner, {"owner": owner.removeprefix("person:")})
+        return db.list_todos(conn, status=status, tags=tags, **who)
+
     @app.get("/")
     def home(request: Request, owner: str = "mine", status: str = "open", tag: Tags = []):
-        # "owner" is mine, others, unassigned, all, or "person:<name>".
-        views = {
-            "mine": {"owner": ME},
-            "others": {"others": ME},
-            "unassigned": {"unassigned": True},
-            "all": {},
-        }
-        who = views.get(owner, {"owner": owner.removeprefix("person:")})
         status = status if status in ("open", "done", "all") else "open"
         with connect() as conn:
-            todos = db.list_todos(conn, status=status, tags=tag, **who)
+            todos = find_todos(conn, owner, status, tag)
             counts = {
                 name: len(db.list_todos(conn, status=status, tags=tag, **filters)) for name, filters in views.items()
             }
@@ -148,6 +159,21 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             request, "home.html", groups=display.group_todos(todos, date.today().isoformat()), owner=owner,
             status=status, selected=tag, counts=counts, link=link,
             tag_links=tag_links("/", tag, owner=owner, status=status),
+            pdf_url="/todos/pdf" + link().removeprefix("/"),
+        )
+
+    @app.get("/todos/pdf")
+    def todos_pdf(request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], notes: bool = False):
+        """A page made for saving as a PDF, with the same filters as the main page."""
+        status = status if status in ("open", "done", "all") else "open"
+        with connect() as conn:
+            todos = find_todos(conn, owner, status, tag)
+        me = config.user_name or ME
+        people = {"mine": me, "others": f"Everyone except {me}", "unassigned": "Unassigned", "all": "Everyone"}
+        return render(
+            request, "todos_pdf.html", groups=display.group_todos(todos, date.today().isoformat()), me=me,
+            who=people.get(owner, owner.removeprefix("person:")), owner=owner, status=status, selected=tag, notes=notes,
+            home_url="/?" + urlencode({"owner": owner, "status": status, "tag": tag}, doseq=True),
         )
 
     @app.post("/todos")
@@ -188,6 +214,20 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     def delete_todo(todo_id: int, next: Text = "/"):
         with connect() as conn:
             conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+        return back(next)
+
+    @app.post("/todos/{todo_id}/notes")
+    def add_todo_note(todo_id: int, content: Text, next: Text = "/"):
+        content = required(content, "Note")
+        with connect() as conn:
+            found(conn.execute("SELECT 1 FROM todos WHERE id = ?", (todo_id,)).fetchone())
+            conn.execute("INSERT INTO todo_notes (todo_id, content) VALUES (?, ?)", (todo_id, content))
+        return back(next)
+
+    @app.post("/todo-notes/{note_id}/delete")
+    def delete_todo_note(note_id: int, next: Text = "/"):
+        with connect() as conn:
+            conn.execute("DELETE FROM todo_notes WHERE id = ?", (note_id,))
         return back(next)
 
     # --- Meetings ---
@@ -266,6 +306,8 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         text = {
             "reloaded": "Settings reloaded.",
             "port": "Settings reloaded. The new port is used after you restart the assistant.",
+            "erased": "Everything was deleted. Your .env file was not changed.",
+            "backup": "Everything was deleted. Your .env file was not changed, and a backup is in the data folder.",
             "none": "Nothing to sync: no integration is both active and connected.",
         }.get(message, "")
         for integration in all_integrations:
@@ -302,6 +344,23 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             integration.check()
         claude.check()
         return back(f"/settings?message={'port' if new.port != config.port else 'reloaded'}")
+
+    @app.post("/settings/erase")
+    def erase_everything(confirmation: Text = "", keep_backup: Annotated[bool, Form()] = False):
+        if confirmation.strip() != "DELETE":
+            raise HTTPException(422, "Nothing was deleted. Type DELETE in capital letters to confirm.")
+        busy = HTTPException(409, "Nothing was deleted, because meetings are still being processed. Try again in a minute.")
+        if any(i.status.running for i in all_integrations):
+            raise busy
+        target = config.db_path.with_name(f"backup-before-erase-{datetime.now():%Y%m%d-%H%M%S-%f}.db")
+        if keep_backup:
+            db.backup(config.db_path, target)
+        if not db.erase(config.db_path):
+            target.unlink(missing_ok=True)
+            raise busy
+        zoom.disconnect()
+        sync.forget()
+        return back(f"/settings?message={'backup' if keep_backup else 'erased'}")
 
     @app.post("/settings/zoom/active")
     def zoom_active(active: Annotated[bool, Form()], next: Text = "/settings"):

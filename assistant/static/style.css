@@ -23,7 +23,7 @@ header nav { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; flex: 1; }
 header nav a { text-decoration: none; color: var(--muted); padding: .25rem 0; border-bottom: 3px solid transparent; }
 header nav a:hover { color: var(--text); }
 header nav [aria-current] { color: var(--text); font-weight: 600; border-color: var(--brand); }
-.brand { display: flex; align-items: center; gap: .6rem; color: var(--text); font-weight: 700; font-size: 1.1rem; text-decoration: none; }
+.brand { display: flex; }
 h1 { font-size: 1.6rem; letter-spacing: -.01em; margin: 1rem 0; overflow-wrap: anywhere; }
 h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
 h3 { font-size: 1rem; margin: 0; }
@@ -127,3 +127,35 @@ form.filters { align-items: end; }
 .swatches input:checked { background: var(--ink); box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ink); }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 [hidden] { display: none !important; }
+
+/* Progress notes on a TODO */
+.todos .latest { grid-column: 1 / -1; display: flex; align-items: center; gap: .5rem; min-width: 0; color: var(--muted); font-size: .875rem; }
+.latest .icon { margin: 0; }
+.latest > span:not(.count) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todos details { min-width: 0; }
+[open] > summary .latest { display: none; }
+.progress { margin: .9rem 0; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
+.progress > form button { margin-top: .5rem; }
+.progress ol { list-style: none; padding: 0; margin: .9rem 0 0; }
+.progress li { display: grid; grid-template-columns: 6rem 1fr auto; gap: .75rem; align-items: start; padding: .35rem 0; }
+.progress li .text { white-space: pre-wrap; text-decoration: none; color: var(--text); }
+.quiet { border-color: transparent; background: none; color: var(--muted); padding: 0 .5rem; }
+
+.danger-zone { border-color: var(--danger); }
+.danger-zone form { display: grid; gap: 1rem; justify-items: start; }
+.danger-button { background: var(--danger); border-color: var(--danger); color: light-dark(#fff, #1d2433); font-weight: 600; }
+
+/* The page for saving TODOs as a PDF */
+.toolbar { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: center; padding: 1rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.toolbar form { margin-left: auto; }
+.toolbar p { flex-basis: 100%; margin: 0; font-size: .875rem; }
+.option { display: flex; gap: .5rem; align-items: center; color: var(--text); font-size: 1rem; }
+.option input { width: auto; margin: 0; }
+.paper .todos > li { break-inside: avoid; }
+.paper h2 { break-after: avoid; }
+.box { flex: none; width: 1.1rem; height: 1.1rem; margin-top: .2rem; border: 1px solid var(--field-line); border-radius: 4px; font-size: .8rem; line-height: 1; text-align: center; }
+.notes { margin: .4rem 0 0; padding-left: 1.1rem; font-size: .9rem; white-space: pre-wrap; }
+@media print {
+  .toolbar { display: none; }
+  body.paper { background: #fff; max-width: none; margin: 0; padding: 0; font-size: 11pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}

@@ -79,6 +79,11 @@ class ZoomSync:
     def ensure_checked(self) -> None:
         self._monitor.ensure_checked(self.ready)
 
+    def forget(self) -> None:
+        """Clear what is shown about earlier syncs and checks."""
+        self.status = Status()
+        self.check()
+
     def default_since(self) -> date:
         """The day before the last complete sync, so late summaries are not missed."""
         with db.connect(self.config.db_path) as conn:

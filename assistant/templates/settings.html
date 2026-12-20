@@ -43,4 +43,15 @@
 <h2>Configuration file</h2>
 <p class="muted">Keys, your name and the model are set in the <code>.env</code> file. Reload after changing it.</p>
 {{ ui.reload_button() }}
+<h2 class="danger">Danger zone</h2>
+<details class="card danger-zone">
+  <summary>Delete everything and start again</summary>
+  <p>This deletes all your meetings, notes, TODOs, series and tags, and disconnects Zoom. It cannot be undone from here.</p>
+  <p class="muted">Your <code>.env</code> file and any earlier backups in the <code>data</code> folder are kept. The next Zoom sync can import recent meetings again.</p>
+  <form method="post" action="/settings/erase">
+    <label class="option"><input type="checkbox" name="keep_backup" value="true" checked> Save a backup in the <code>data</code> folder first</label>
+    <label>Type DELETE to confirm <input name="confirmation" pattern="\s*DELETE\s*" title="Type DELETE in capital letters" autocomplete="off" required></label>
+    <button class="danger-button">Delete everything</button>
+  </form>
+</details>
 {% endblock %}

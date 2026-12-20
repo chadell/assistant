@@ -57,3 +57,12 @@ document.addEventListener("focusin", (e) => {
   refresh();
   input.closest("label").after(box);
 });
+
+// After changing a TODO's notes, show that TODO open again.
+const changed = /^#todo-\d+$/.test(location.hash) && document.querySelector(location.hash);
+if (changed) {
+  changed.open = true;
+  changed.scrollIntoView({ block: "nearest" });
+  // Browsers keep the #part across redirects, which would reopen it after unrelated actions.
+  history.replaceState(null, "", location.pathname + location.search);
+}

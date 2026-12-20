@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
-<div class="title"><h1>TODOs</h1>{{ ui.add_todo_button() }}</div>
+<div class="title"><h1>TODOs</h1><div class="actions">{% if groups %}<a class="button" href="{{ pdf_url }}">PDF</a>{% endif %}{{ ui.add_todo_button() }}</div></div>
 {{ ui.todo_form(here, ME) }}
 <div class="filters">
   <nav class="segments" aria-label="Owner">

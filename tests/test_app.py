@@ -319,3 +319,80 @@ def test_todos_are_grouped_by_urgency():
     todos = [todo(None), todo("2026-12-19"), todo("2026-12-20"), todo("2026-12-27"), todo("2026-12-28"), todo(None, "x")]
     assert [name for name, _ in group_todos(todos, "2026-12-20")] == [
         "Overdue", "Today", "Next 7 days", "Later", "No deadline", "Done"]
+
+
+def test_progress_notes_on_a_todo(client, config):
+    client.post("/todos", data={"text": "Book the venue"})
+    client.post("/todos/1/notes", data={"content": "Called them"})
+    response = client.post(
+        "/todos/1/notes", data={"content": "Waiting for <a quote>", "next": "/?status=all#todo-1"}, follow_redirects=False
+    )
+    assert response.headers["location"] == "/?status=all#todo-1"
+
+    page = client.get("/").text
+    assert "Today: Waiting for &lt;a quote&gt;" in page and "2 notes" in page
+    assert page.index("Waiting for") < page.index("Called them")  # newest first
+
+    client.post("/todo-notes/1/delete")
+    assert rows(config, "SELECT content FROM todo_notes") == [("Waiting for <a quote>",)]
+    assert client.post("/todos/1/notes", data={"content": "  "}).status_code == 422
+    assert client.post("/todos/99/notes", data={"content": "x"}).status_code == 404
+
+    client.post("/todos/1/delete")
+    assert rows(config, "SELECT * FROM todo_notes") == []
+
+
+def test_warns_when_the_code_changed_since_the_start(client, monkeypatch):
+    assert "was updated while" not in client.get("/").text
+    monkeypatch.setattr("assistant.web.code_version", lambda: 0)
+    assert "was updated while" in client.get("/").text
+
+
+def test_erase_everything(client, config, fake_extract):
+    new_meeting(client, notes="n", tags="t", series="s")
+    client.post("/todos/1/notes", data={"content": "x"})
+    tables = [t for (t,) in rows(config, "SELECT name FROM sqlite_master WHERE type = 'table'")]
+
+    def total():
+        return sum(rows(config, f"SELECT count(*) FROM {t}")[0][0] for t in tables)
+
+    before = total()
+    assert client.post("/settings/erase", data={"confirmation": "delete"}).status_code == 422
+    assert total() == before
+
+    page = client.post("/settings/erase", data={"confirmation": "DELETE", "keep_backup": "true"}).text
+    assert "a backup is in the data folder" in page and total() == 0
+    [copy] = config.db_path.parent.glob("backup-before-erase-*.db")
+    assert copy.stat().st_mode & 0o777 == 0o600
+    with db.connect(copy) as conn:
+        assert conn.execute("SELECT count(*) FROM meetings").fetchone()[0] == 1
+
+    new_meeting(client, notes="n")  # the app still works
+    client.post("/settings/erase", data={"confirmation": "DELETE"})
+    assert total() == 0 and len(list(config.db_path.parent.glob("backup-*"))) == 1
+
+
+def test_erase_waits_for_notes_being_processed(client, config, fake_extract):
+    new_meeting(client, notes="n")
+    with db.connect(config.db_path) as conn:
+        conn.execute("UPDATE notes SET status = 'running'")
+    response = client.post("/settings/erase", data={"confirmation": "DELETE", "keep_backup": "true"})
+    assert response.status_code == 409 and "still being processed" in response.text
+    assert rows(config, "SELECT count(*) FROM meetings") == [(1,)]
+    assert not list(config.db_path.parent.glob("backup-*"))
+
+
+def test_pdf_page_uses_the_filters_and_hides_notes_by_default(client):
+    client.post("/todos", data={"text": "Mine", "tags": "budget"})
+    client.post("/todos", data={"text": "Other topic"})
+    client.post("/todos", data={"text": "Theirs", "owner": "Dana", "tags": "budget"})
+    client.post("/todos/1/notes", data={"content": "Private remark"})
+    assert 'href="/todos/pdf?owner=mine&amp;status=open&amp;tag=budget"' in client.get("/?tag=budget").text
+
+    page = client.get("/todos/pdf?tag=budget").text
+    assert "TODOs: Sam Lee" in page and "Mine" in page
+    assert not any(text in page for text in ("Other topic", "Theirs", "Private remark"))
+    assert "Private remark" in client.get("/todos/pdf?notes=true").text
+
+    everyone = client.get("/todos/pdf?owner=all").text
+    assert "Theirs" in everyone and "Dana" in everyone and ">Me<" not in everyone

@@ -230,3 +230,11 @@ def test_health_light_names_a_missing_scope(client, fake):
 def test_health_light_is_grey_before_setup(tmp_path):
     app = TestClient(create_app(Config(tmp_path / "x.db")), base_url="http://127.0.0.1")
     assert light(app)[0] == "idle"
+
+
+def test_erase_disconnects_zoom(client, config, fake):
+    connect(client, fake)
+    assert token_path(config).exists()
+    client.post("/settings/erase", data={"confirmation": "DELETE"})
+    assert not token_path(config).exists() and not fake.state.access
+    assert "Not connected" in client.get("/settings").text

@@ -3,6 +3,7 @@
   "calendar": "M5 6h14v14H5zM5 11h14M9 3v5M15 3v5",
   "clock": "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2",
   "repeat": "M4 11a6 6 0 0 1 6-6h8l-3-3M20 13a6 6 0 0 1-6 6H6l3 3",
+  "note": "M5 5h14v11H11l-4 4v-4H5z",
   "pencil": "M4 20l1-5L16 4l4 4L9 19z"}[name] }}"/></svg>
 {%- endmacro %}
 
@@ -30,8 +31,8 @@
       <input type="hidden" name="next" value="{{ here }}">
       <button class="check" aria-label="{{ 'Reopen' if t.done_at else 'Mark as done' }}: {{ t.text }}">{{ '✓' if t.done_at }}</button>
     </form>
-    <details>
-      <summary title="Edit">
+    <details id="todo-{{ t.id }}">
+      <summary title="Notes and details">
         <span class="text">{{ t.text }}</span>{{ icon("pencil") }}
         <span class="meta">
           {% if t.due %}{% set late = t.due < today and not t.done_at %}<span class="due {{ 'overdue' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("clock") }}{{ 'Overdue: ' if late }}{{ t.due | nice_date(today) }}</span>{% endif %}
@@ -39,7 +40,29 @@
           {% for name in t.tags %}{{ tag(name) }}{% endfor %}
           {% if show_meeting and t.meeting_id %}<a href="/meetings/{{ t.meeting_id }}" title="{{ t.meeting_date }}">{{ icon("calendar") }}{{ t.meeting_title }}, {{ t.meeting_date | nice_date(today) }}</a>{% endif %}
         </span>
+        {% if t.notes %}<span class="latest">{{ icon("note") }}<span>{{ t.notes[0].day | nice_date(today) }}: {{ t.notes[0].content }}</span>{% if t.notes | length > 1 %}<span class="count">{{ t.notes | length }} notes</span>{% endif %}</span>{% endif %}
       </summary>
+      <section class="progress" aria-label="Notes">
+        <form method="post" action="/todos/{{ t.id }}/notes">
+          <input type="hidden" name="next" value="{{ here }}#todo-{{ t.id }}">
+          <label>How is it going? <textarea name="content" rows="2" required></textarea></label>
+          <button class="primary">Add note</button>
+        </form>
+        {% if t.notes %}
+        <ol>
+          {% for n in t.notes %}
+          <li>
+            <span class="muted">{{ n.day | nice_date(today) }}</span>
+            <span class="text">{{ n.content }}</span>
+            <form method="post" action="/todo-notes/{{ n.id }}/delete">
+              <input type="hidden" name="next" value="{{ here }}#todo-{{ t.id }}">
+              <button class="quiet" aria-label="Delete note" title="Delete note" data-confirm="Delete this note?">×</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+      </section>
       <form method="post" action="/todos/{{ t.id }}" class="grid">
         <input type="hidden" name="next" value="{{ here }}">
         <label class="wide">TODO <input name="text" value="{{ t.text }}" required></label>
