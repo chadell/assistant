@@ -26,8 +26,9 @@ def process_note(config: Config, note_id: int) -> None:
             meeting = db.get_meeting(conn, note["meeting_id"])
             if meeting is None:
                 return
+            default_due = db.default_due(conn)
             for todo in result.todos:
-                db.add_todo(conn, todo.text, todo.owner, todo.due, meeting["id"], meeting["tags"])
+                db.add_todo(conn, todo.text, todo.owner, todo.due or default_due, meeting["id"], meeting["tags"])
             if not meeting["attendees"]:
                 db.set_attendees(conn, meeting["id"], result.attendees)
             conn.execute("UPDATE notes SET status = 'done' WHERE id = ?", (note_id,))

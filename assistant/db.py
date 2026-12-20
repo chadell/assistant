@@ -4,6 +4,7 @@ import random
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from datetime import date, timedelta
 from pathlib import Path
 
 from .display import COLORS
@@ -95,8 +96,12 @@ CREATE TABLE todo_notes (
 CREATE INDEX todo_notes_todo ON todo_notes(todo_id);
 """
 
+PRIORITIES = """
+ALTER TABLE todos ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high'));
+"""
+
 # Append only: the database records how many of these it has applied.
-MIGRATIONS = [SCHEMA, ZOOM_SCHEMA, TAG_COLORS, TODO_NOTES]
+MIGRATIONS = [SCHEMA, ZOOM_SCHEMA, TAG_COLORS, TODO_NOTES, PRIORITIES]
 
 
 @contextmanager
@@ -213,10 +218,10 @@ def update_tag(conn, tag_id: int, name: str, color: str) -> None:
 # --- todos ------------------------------------------------------------------
 
 
-def add_todo(conn, text, owner=None, due=None, meeting_id=None, tags=()) -> int:
+def add_todo(conn, text, owner=None, due=None, meeting_id=None, tags=(), priority="medium") -> int:
     todo_id = conn.execute(
-        "INSERT INTO todos (text, owner, due, meeting_id) VALUES (?, ?, ?, ?)",
-        (text, owner or None, due or None, meeting_id),
+        "INSERT INTO todos (text, owner, due, meeting_id, priority) VALUES (?, ?, ?, ?, ?)",
+        (text, owner or None, due or None, meeting_id, priority),
     ).lastrowid
     set_tags(conn, "todo", todo_id, tags)
     return todo_id
@@ -252,7 +257,8 @@ def list_todos(
         f"""SELECT t.*, m.title AS meeting_title, m.date AS meeting_date
             FROM todos t LEFT JOIN meetings m ON m.id = t.meeting_id
             WHERE {" AND ".join(where)}
-            ORDER BY t.done_at IS NOT NULL, t.done_at DESC, t.due IS NULL, t.due, t.id""",
+            ORDER BY t.done_at IS NOT NULL, t.done_at DESC, t.due IS NULL, t.due,
+              CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, t.id""",
         args,
     ).fetchall()
     return [
@@ -266,6 +272,39 @@ def get_todo_notes(conn, todo_id: int) -> list[sqlite3.Row]:
         "SELECT id, content, date(created_at, 'localtime') AS day FROM todo_notes WHERE todo_id = ? ORDER BY id DESC",
         (todo_id,),
     ).fetchall()
+
+
+def count_overdue(conn, owner: str) -> int:
+    return conn.execute(
+        "SELECT count(*) FROM todos WHERE owner = ? AND done_at IS NULL AND due < ?", (owner, date.today().isoformat())
+    ).fetchone()[0]
+
+
+def delete_todo(conn, todo_id: int) -> dict | None:
+    """Delete a TODO and return what restore_todo needs to bring it back."""
+    row = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+    if row is None:
+        return None
+    notes = conn.execute("SELECT content, created_at FROM todo_notes WHERE todo_id = ? ORDER BY id", (todo_id,))
+    deleted = {"todo": dict(row), "tags": get_tags(conn, "todo", todo_id), "notes": [tuple(n) for n in notes]}
+    conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+    return deleted
+
+
+def restore_todo(conn, deleted: dict) -> bool:
+    """Returns False if its meeting has been deleted since."""
+    todo = {k: v for k, v in deleted["todo"].items() if k != "id"}  # the old id may be in use again
+    if todo["meeting_id"] and not conn.execute("SELECT 1 FROM meetings WHERE id = ?", (todo["meeting_id"],)).fetchone():
+        return False
+    todo_id = conn.execute(
+        f"INSERT INTO todos ({', '.join(todo)}) VALUES ({', '.join('?' * len(todo))})", tuple(todo.values())
+    ).lastrowid
+    set_tags(conn, "todo", todo_id, deleted["tags"])
+    conn.executemany(
+        "INSERT INTO todo_notes (todo_id, content, created_at) VALUES (?, ?, ?)",
+        [(todo_id, *note) for note in deleted["notes"]],
+    )
+    return True
 
 
 def list_owners(conn) -> list[str]:
@@ -408,6 +447,20 @@ def get_setting(conn, key: str) -> str | None:
 
 def set_setting(conn, key: str, value: str) -> None:
     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
+
+
+DEFAULT_DUE_DAYS = 14
+
+
+def default_due_days(conn) -> int:
+    """How many days new TODOs get when they have no deadline. 0 means they get none."""
+    saved = get_setting(conn, "default_due_days")
+    return DEFAULT_DUE_DAYS if saved is None else int(saved)
+
+
+def default_due(conn) -> str | None:
+    days = default_due_days(conn)
+    return (date.today() + timedelta(days=days)).isoformat() if days else None
 
 
 # --- notes ------------------------------------------------------------------

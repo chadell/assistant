@@ -66,3 +66,13 @@ if (changed) {
   // Browsers keep the #part across redirects, which would reopen it after unrelated actions.
   history.replaceState(null, "", location.pathname + location.search);
 }
+
+// Close an open priority menu with Escape or by clicking elsewhere.
+const closeMenus = (except) => {
+  for (const menu of document.querySelectorAll(".prio[open]")) if (menu !== except) menu.open = false;
+};
+document.addEventListener("click", (e) => closeMenus(e.target.closest(".prio")));
+document.addEventListener("keydown", (e) => {
+  const menu = e.key === "Escape" && document.querySelector(".prio[open]");
+  if (menu) { menu.open = false; menu.querySelector("summary").focus(); }
+});

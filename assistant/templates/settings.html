@@ -40,6 +40,13 @@
     {% if c.detail %}<p class="problem">{{ c.detail }}</p>{% endif %}
   </li>
 </ul>
+<h2>Default deadline</h2>
+<p class="muted">New TODOs without a deadline get one this many days after they are added. Use 0 for none.</p>
+<form class="filters" method="post" action="/settings/deadline">
+  <label>Days <input type="number" name="days" min="0" max="365" value="{{ due_days }}" required></label>
+  {% if undated %}<label class="option"><input type="checkbox" name="apply" value="true"> Also set it on the {{ undated }} open TODO{{ 's' if undated != 1 }} without a deadline, counting from today</label>{% endif %}
+  <button>Save</button>
+</form>
 <h2>Configuration file</h2>
 <p class="muted">Keys, your name and the model are set in the <code>.env</code> file. Reload after changing it.</p>
 {{ ui.reload_button() }}

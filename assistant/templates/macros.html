@@ -4,6 +4,11 @@
   "clock": "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2",
   "repeat": "M4 11a6 6 0 0 1 6-6h8l-3-3M20 13a6 6 0 0 1-6 6H6l3 3",
   "note": "M5 5h14v11H11l-4 4v-4H5z",
+  "high": "M6 13l6-6 6 6M6 19l6-6 6 6",
+  "medium": "M6 9.5h12M6 14.5h12",
+  "low": "M6 9l6 6 6-6",
+  "bin": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10.5 11v5M13.5 11v5",
+  "warning": "M12 4L3 20h18zM12 10v4M12 17v.01",
   "pencil": "M4 20l1-5L16 4l4 4L9 19z"}[name] }}"/></svg>
 {%- endmacro %}
 
@@ -23,19 +28,29 @@
 {% endif %}
 {% endmacro %}
 
+{% macro priority(level) %}<span class="prio-icon {{ level }}" role="img" aria-label="{{ level | capitalize }} priority" title="{{ level | capitalize }} priority">{{ icon(level) }}</span>{% endmacro %}
+
 {% macro todo_list(todos, here, today, ME, show_meeting=true) %}
 <ul class="todos">
   {% for t in todos %}
-  <li class="{{ 'done' if t.done_at }}">
+  {% set late = t.due and t.due < today and not t.done_at %}
+  <li class="{{ 'done' if t.done_at }} {{ 'late' if late }}">
     <form method="post" action="/todos/{{ t.id }}/toggle">
       <input type="hidden" name="next" value="{{ here }}">
       <button class="check" aria-label="{{ 'Reopen' if t.done_at else 'Mark as done' }}: {{ t.text }}">{{ '✓' if t.done_at }}</button>
     </form>
+    <details class="prio" name="priority">
+      <summary aria-label="{{ t.priority | capitalize }} priority. Change it" title="{{ t.priority | capitalize }} priority">{{ priority(t.priority) }}</summary>
+      <form method="post" action="/todos/{{ t.id }}/priority">
+        <input type="hidden" name="next" value="{{ here }}">
+        {% for level in PRIORITIES %}<button name="priority" value="{{ level }}" {% if level == t.priority %}aria-current="true"{% endif %}><span class="prio-icon {{ level }}">{{ icon(level) }}</span>{{ level | capitalize }}</button>{% endfor %}
+      </form>
+    </details>
     <details id="todo-{{ t.id }}">
       <summary title="Notes and details">
         <span class="text">{{ t.text }}</span>{{ icon("pencil") }}
         <span class="meta">
-          {% if t.due %}{% set late = t.due < today and not t.done_at %}<span class="due {{ 'overdue' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("clock") }}{{ 'Overdue: ' if late }}{{ t.due | nice_date(today) }}</span>{% endif %}
+          {% if t.due %}<span class="due {{ 'alert' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("warning" if late else "clock") }}{{ t.due | overdue_by(today) if late else t.due | nice_date(today) }}</span>{% endif %}
           {% if not t.owner %}<span class="person"><span class="avatar nobody" aria-hidden="true">?</span>Unassigned</span>{% elif t.owner != ME %}{{ person(t.owner) }}{% endif %}
           {% for name in t.tags %}{{ tag(name) }}{% endfor %}
           {% if show_meeting and t.meeting_id %}<a href="/meetings/{{ t.meeting_id }}" title="{{ t.meeting_date }}">{{ icon("calendar") }}{{ t.meeting_title }}, {{ t.meeting_date | nice_date(today) }}</a>{% endif %}
@@ -71,10 +86,13 @@
         <label>Tags <input name="tags" value="{{ t.tags | join(', ') }}" placeholder="comma separated" autocomplete="off"></label>
         <div class="actions">
           <button class="primary">Save</button>
-          <button class="danger" formaction="/todos/{{ t.id }}/delete" formnovalidate data-confirm="Delete this TODO?">Delete</button>
         </div>
       </form>
     </details>
+    <form method="post" action="/todos/{{ t.id }}/delete">
+      <input type="hidden" name="next" value="{{ here }}">
+      <button class="bin" aria-label="Delete: {{ t.text }}" title="Delete">{{ icon("bin") }}</button>
+    </form>
   </li>
   {% endfor %}
 </ul>
@@ -90,7 +108,8 @@
   {% if meeting_id %}<input type="hidden" name="meeting_id" value="{{ meeting_id }}">{% endif %}
   <label class="wide">What needs doing? <input name="text" required></label>
   <label>Owner <input name="owner" value="{{ ME }}" list="owners"></label>
-  <label>Deadline <input type="date" name="due"></label>
+  <label>Deadline <input type="date" name="due" value="{{ default_due or '' }}"></label>
+  <label>Priority <select name="priority">{% for level in PRIORITIES %}<option value="{{ level }}" {{ 'selected' if level == 'medium' }}>{{ level | capitalize }}</option>{% endfor %}</select></label>
   <label>Tags <input name="tags" placeholder="{{ 'added to the meeting tags' if meeting_id else 'comma separated' }}" autocomplete="off"></label>
   <div class="actions"><button class="primary">Add</button><button type="button" data-toggle="new-todo">Cancel</button></div>
 </form>

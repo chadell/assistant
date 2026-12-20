@@ -34,6 +34,7 @@
     <div>
       <span class="text">{{ t.text }}</span>
       <span class="meta">
+        {% if t.priority != "medium" %}<span class="person">{{ ui.priority(t.priority) }}{{ t.priority | capitalize }} priority</span>{% endif %}
         {% if t.due %}<span class="due {{ 'overdue' if t.due < today and not t.done_at }}">{{ 'Was due' if t.due < today and not t.done_at else 'Due' }} {{ t.due | nice_date("0001-01-01") }}</span>{% endif %}
         {% if owner in ("others", "all") %}{{ ui.person(me if t.owner == ME else t.owner) if t.owner else "Unassigned" }}{% endif %}
         {% for tag in t.tags %}{{ ui.tag(tag) }}{% endfor %}

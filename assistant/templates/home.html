@@ -3,6 +3,10 @@
 <div class="title"><h1>TODOs</h1><div class="actions">{% if groups %}<a class="button" href="{{ pdf_url }}">PDF</a>{% endif %}{{ ui.add_todo_button() }}</div></div>
 {{ ui.todo_form(here, ME) }}
 <div class="filters">
+  <nav class="segments" aria-label="View">
+    <a href="{{ link(view='list') }}" {% if not timeline %}aria-current="true"{% endif %}>List</a>
+    <a href="{{ link(view='timeline') }}" {% if timeline %}aria-current="true"{% endif %}>Timeline</a>
+  </nav>
   <nav class="segments" aria-label="Owner">
     {% for value, label in [("mine", "Mine"), ("others", "Everyone else"), ("unassigned", "Unassigned"), ("all", "All")] %}
     <a href="{{ link(owner=value) }}" {% if owner == value %}aria-current="true"{% endif %}>{{ label }} <span class="count">{{ counts[value] }}</span></a>
@@ -16,6 +20,7 @@
   {% if owners | reject("equalto", ME) | list %}
   <form method="get">
     <input type="hidden" name="status" value="{{ status }}">
+    {% if timeline %}<input type="hidden" name="view" value="timeline">{% endif %}
     {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
     <select name="owner" data-autosubmit aria-label="Person">
       <option value="mine">One person…</option>
@@ -28,8 +33,34 @@
   {% endif %}
 </div>
 {{ ui.tag_filter(tag_links, selected) }}
+{% if timeline and groups %}
+<h2>Deadlines until {{ timeline.end | nice_date("0001-01-01") }}</h2>
+{% if timeline.rows %}
+<div class="timeline card">
+  <div class="line axis" aria-hidden="true"><span></span><div class="track">
+    {% for m in timeline.months %}<span class="month" style="left: {{ m.left }}%; width: {{ m.width }}%">{{ m.name if m.width > 6 }}</span>{% endfor %}
+  </div></div>
+  <ol>
+    {% for row in timeline.rows %}{% set t = row.todo %}
+    <li class="line {{ 'overdue' if row.overdue }} {{ 'done' if t.done_at }}">
+      <div class="what">{{ ui.priority(t.priority) }}<a class="text" href="{{ link(view='list') }}#todo-{{ t.id }}">{{ t.text }}</a>{% if t.owner != ME %}<span class="avatar {{ 'c-' ~ (t.owner | person_color) if t.owner else 'nobody' }}" role="img" aria-label="{{ t.owner or 'Unassigned' }}" title="{{ t.owner or 'Unassigned' }}">{{ t.owner | initials if t.owner else '?' }}</span>{% endif %}</div>
+      <div class="track" title="{{ t.text }}: {{ t.due | nice_date('0001-01-01') }}">
+        {% for m in timeline.months[1:] %}<i style="left: {{ m.left }}%"></i>{% endfor %}
+        <span class="bar" style="width: {{ row.left }}%"></span>
+        <span class="point" style="left: {{ row.left }}%"></span>
+        <span class="when" style="left: {{ row.left }}%">{{ t.due | overdue_by(today) if row.overdue else t.due | nice_date(today) }}</span>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+</div>
+{% else %}<p class="muted">No deadlines in this period.</p>{% endif %}
+{% if timeline.undated or timeline.later or timeline.finished %}
+<p class="muted">Not shown:{% if timeline.undated %} {{ timeline.undated }} without a deadline.{% endif %}{% if timeline.later %} {{ timeline.later }} due later.{% endif %}{% if timeline.finished %} {{ timeline.finished }} completed with an earlier deadline.{% endif %} <a href="{{ link(view='list') }}">See all in the list</a></p>
+{% endif %}
+{% else %}
 {% for name, todos in groups %}
-<h2 class="group {{ 'overdue' if name == 'Overdue' }}">{{ name }} <span class="count">{{ todos | length }}</span></h2>
+<h2 class="group {{ 'overdue' if name == 'Overdue' }}">{{ ui.icon("warning") if name == "Overdue" }}{{ "Past the deadline" if name == "Overdue" else name }} <span class="count">{{ todos | length }}</span></h2>
 {{ ui.todo_list(todos, here, today, ME) }}
 {% else %}
 <div class="blank">
@@ -37,4 +68,5 @@
   <p>{{ "Nothing matches these filters." if selected or status != "open" or owner != "mine" else "You have nothing to do. Enjoy it, or add a meeting to find more." }}</p>
 </div>
 {% endfor %}
+{% endif %}
 {% endblock %}

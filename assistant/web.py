@@ -1,3 +1,4 @@
+import secrets
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
@@ -63,11 +64,14 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     sync = ZoomSync(config, zoom)
     all_integrations = [sync]
     claude = Monitor(lambda: extract.check_claude(config), extract.ExtractionError)
+    # The last deleted TODO, kept in memory so that it can be restored. "show" is for the next page only.
+    undo = {"key": None, "deleted": None, "show": False}
     app = FastAPI(title="Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters |= {
         "initials": display.initials, "person_color": display.person_color, "nice_date": display.nice_date,
+        "overdue_by": display.overdue_by,
     }
 
     @app.middleware("http")
@@ -89,10 +93,14 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
                 "all_tags": db.list_tags(conn),
                 "all_series": db.list_series(conn),
                 "owners": db.list_owners(conn),
+                "default_due": db.default_due(conn),
+                "overdue": db.count_overdue(conn, ME),
             }
+        shared["undo"] = dict(undo) if undo["show"] else None
+        undo["show"] = False
         shared["tag_colors"] = {t["name"]: t["color"] for t in shared["all_tags"]}
         here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
-        context = {"config": config, "today": date.today().isoformat(), "here": here, "ME": ME,
+        context = {"config": config, "today": date.today().isoformat(), "here": here, "ME": ME, "PRIORITIES": display.PRIORITIES,
                    # Changes with the files, so browsers never use an outdated style or script.
                    "asset_version": int(max(f.stat().st_mtime for f in (HERE / "static").iterdir())),
                    # Pages change at once but code only on a restart, so mixing the two can fail.
@@ -144,7 +152,7 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         return db.list_todos(conn, status=status, tags=tags, **who)
 
     @app.get("/")
-    def home(request: Request, owner: str = "mine", status: str = "open", tag: Tags = []):
+    def home(request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], view: str = "list"):
         status = status if status in ("open", "done", "all") else "open"
         with connect() as conn:
             todos = find_todos(conn, owner, status, tag)
@@ -152,14 +160,18 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
                 name: len(db.list_todos(conn, status=status, tags=tag, **filters)) for name, filters in views.items()
             }
 
+        filters = {"owner": owner, "status": status}
+        shown_as = {"view": "timeline"} if view == "timeline" else {}
+
         def link(**changes) -> str:
-            return "/?" + urlencode({"owner": owner, "status": status, "tag": tag, **changes}, doseq=True)
+            return "/?" + urlencode({**filters, "tag": tag, **shown_as, **changes}, doseq=True)
 
         return render(
             request, "home.html", groups=display.group_todos(todos, date.today().isoformat()), owner=owner,
             status=status, selected=tag, counts=counts, link=link,
-            tag_links=tag_links("/", tag, owner=owner, status=status),
-            pdf_url="/todos/pdf" + link().removeprefix("/"),
+            timeline=display.timeline(todos, date.today().isoformat()) if shown_as else None,
+            tag_links=tag_links("/", tag, **filters, **shown_as),
+            pdf_url="/todos/pdf?" + urlencode({**filters, "tag": tag}, doseq=True),
         )
 
     @app.get("/todos/pdf")
@@ -176,18 +188,23 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             home_url="/?" + urlencode({"owner": owner, "status": status, "tag": tag}, doseq=True),
         )
 
+    def check_priority(priority: str) -> None:
+        if priority not in display.PRIORITIES:
+            raise HTTPException(422, "Priority must be low, medium or high.")
+
     @app.post("/todos")
     def create_todo(
         text: Text, owner: Text = ME, due: Text = "", tags: Text = "", next: Text = "/",
-        meeting_id: Annotated[int | None, Form()] = None,
+        meeting_id: Annotated[int | None, Form()] = None, priority: Text = "medium",
     ):
         text = required(text, "Text")
+        check_priority(priority)
         due = iso_date(due, "Deadline") if due else None
         with connect() as conn:
             names = split_list(tags)
             if meeting_id is not None:
                 names += found(db.get_meeting(conn, meeting_id))["tags"]
-            db.add_todo(conn, text, clean_owner(owner, config.user_name), due, meeting_id, names)
+            db.add_todo(conn, text, clean_owner(owner, config.user_name), due, meeting_id, names, priority)
         return back(next)
 
     @app.post("/todos/{todo_id}")
@@ -199,6 +216,13 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             ).rowcount:
                 raise HTTPException(404, "Not found")
             db.set_tags(conn, "todo", todo_id, split_list(tags))
+        return back(next)
+
+    @app.post("/todos/{todo_id}/priority")
+    def set_priority(todo_id: int, priority: Text, next: Text = "/"):
+        check_priority(priority)
+        with connect() as conn:
+            conn.execute("UPDATE todos SET priority = ? WHERE id = ?", (priority, todo_id))
         return back(next)
 
     @app.post("/todos/{todo_id}/toggle")
@@ -213,7 +237,18 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     @app.post("/todos/{todo_id}/delete")
     def delete_todo(todo_id: int, next: Text = "/"):
         with connect() as conn:
-            conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+            deleted = found(db.delete_todo(conn, todo_id))
+        undo.update(key=secrets.token_hex(8), deleted=deleted, show=True)
+        return back(next)
+
+    @app.post("/undo-delete")
+    def undo_delete(key: Text, next: Text = "/"):
+        if key != undo["key"]:
+            raise HTTPException(409, "This TODO can no longer be restored. Only the last deleted one can.")
+        with connect() as conn:
+            if not db.restore_todo(conn, undo["deleted"]):
+                raise HTTPException(409, "This TODO cannot be restored, because its meeting was deleted.")
+        undo.update(key=None, deleted=None, show=False)
         return back(next)
 
     @app.post("/todos/{todo_id}/notes")
@@ -305,6 +340,7 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     def settings(request: Request, message: str = ""):
         text = {
             "reloaded": "Settings reloaded.",
+            "deadline": "Default deadline saved.",
             "port": "Settings reloaded. The new port is used after you restart the assistant.",
             "erased": "Everything was deleted. Your .env file was not changed.",
             "backup": "Everything was deleted. Your .env file was not changed, and a backup is in the data folder.",
@@ -313,7 +349,21 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         for integration in all_integrations:
             integration.ensure_checked()
         claude.ensure_checked()
-        return render(request, "settings.html", message=text)
+        with connect() as conn:
+            due_days = db.default_due_days(conn)
+            undated = conn.execute("SELECT count(*) FROM todos WHERE due IS NULL AND done_at IS NULL").fetchone()[0]
+        return render(request, "settings.html", message=text, due_days=due_days, undated=undated)
+
+    @app.post("/settings/deadline")
+    def set_default_deadline(days: Text = "", apply: Annotated[bool, Form()] = False):
+        days = days.strip() or "0"
+        if not (days.isascii() and days.isdigit() and int(days) <= 365):
+            raise HTTPException(422, "The default deadline must be between 0 and 365 days.")
+        with connect() as conn:
+            db.set_setting(conn, "default_due_days", str(int(days)))
+            if apply:
+                conn.execute("UPDATE todos SET due = ? WHERE due IS NULL AND done_at IS NULL", (db.default_due(conn),))
+        return back("/settings?message=deadline")
 
     @app.get("/integrations")
     @app.get("/integrations/zoom")
@@ -358,6 +408,7 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         if not db.erase(config.db_path):
             target.unlink(missing_ok=True)
             raise busy
+        undo.update(key=None, deleted=None, show=False)
         zoom.disconnect()
         sync.forget()
         return back(f"/settings?message={'backup' if keep_backup else 'erased'}")

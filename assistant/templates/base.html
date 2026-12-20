@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}TODOs{% endblock %} · Assistant</title>
+  <title>{% if overdue %}({{ overdue }}) {% endif %}{% block title %}TODOs{% endblock %} · Assistant</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
   <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
   <script src="/static/app.js?v={{ asset_version }}" defer></script>
@@ -15,13 +15,19 @@
   <a class="brand" href="/" title="Home"><img src="/static/logo.svg" alt="Assistant home" width="34" height="34"></a>
   <nav>
     {% for url, label in [("/", "TODOs"), ("/meetings", "Meetings"), ("/series", "Series"), ("/tags", "Tags"), ("/settings", "Settings")] %}
-    <a href="{{ url }}" {% if request.url.path == url or (url != "/" and request.url.path.startswith(url ~ "/")) %}aria-current="page"{% endif %}>{{ label }}</a>
+    <a href="{{ url }}" {% if request.url.path == url or (url != "/" and request.url.path.startswith(url ~ "/")) %}aria-current="page"{% endif %}>{{ label }}{% if url == "/" and overdue %} <span class="alert" title="{{ overdue }} of your TODOs {{ 'is' if overdue == 1 else 'are' }} past the deadline">{{ overdue }}<span class="hidden"> overdue</span></span>{% endif %}</a>
     {% endfor %}
   </nav>
   <form method="post" action="/sync"><button title="Import from all active integrations">Sync</button></form>
   <a class="button primary" href="/meetings/new">+ Meeting</a>
 </header>
 <main>
+{% if undo %}
+<form class="toast" method="post" action="/undo-delete" role="status">
+  <input type="hidden" name="key" value="{{ undo.key }}"><input type="hidden" name="next" value="{{ here }}">
+  <span>Deleted “{{ undo.deleted.todo.text | truncate(60) }}”</span><button>Undo</button>
+</form>
+{% endif %}
 {% if outdated %}
 <p class="error" role="status">The assistant was updated while it was running. Quit it and open it again, or some things will not work.</p>
 {% endif %}

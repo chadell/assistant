@@ -7,6 +7,9 @@ A local web app that turns meeting notes into one list of TODOs.
 - Meetings can belong to a series (e.g. a 1:1), which shows its TODOs and the full notes of every occurrence.
 - TODOs inherit their meeting's tags, and can be changed afterwards. Each tag gets a random colour that you can change on the Tags page.
 - Click a TODO to add dated notes on how it is going. The latest one shows in the list.
+- Each TODO has a low, medium or high priority; click its icon to change it. New ones are medium.
+- TODOs without a deadline get one 14 days after they are added. Change this under **Settings > Default deadline**.
+- **Timeline** on the TODOs page shows the deadlines of the next three months.
 - **PDF** on the TODOs page opens a version of the filtered list to save and share. Progress notes are left out unless you include them.
 
 ## Run

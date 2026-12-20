@@ -159,3 +159,58 @@ form.filters { align-items: end; }
   .toolbar { display: none; }
   body.paper { background: #fff; max-width: none; margin: 0; padding: 0; font-size: 11pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+/* Priority: the shape tells them apart, colour only helps. */
+.prio-icon { display: inline-grid; place-items: center; flex: none; width: 1.5rem; height: 1.5rem; color: var(--muted); }
+.prio-icon .icon { width: 1.2rem; height: 1.2rem; margin: 0; stroke-width: 2.5; }
+.prio-icon.high { color: light-dark(#b4500b, #ffb070); }
+.prio-icon.low { color: light-dark(#2a6f97, #8cc8ea); }
+.todos .prio { flex: none; position: relative; margin-left: -.4rem; }
+.todos .prio summary { display: block; height: 1.5rem; border-radius: 6px; }
+.prio summary:hover { background: var(--bg); }
+.prio form { position: absolute; z-index: 1; top: 1.8rem; left: 0; display: grid; padding: .3rem; background: var(--panel); border: 1px solid var(--field-line); border-radius: 10px; box-shadow: 0 6px 20px #0004; }
+.prio button { display: flex; align-items: center; gap: .4rem; border-color: transparent; background: none; padding: .25rem .9rem .25rem .4rem; }
+.prio button:hover { background: var(--bg); }
+.prio [aria-current] { font-weight: 600; background: var(--bg); }
+label select { display: block; width: 100%; }
+.filters label select { width: auto; }
+
+/* Timeline. The space on the right keeps the last date labels inside. */
+.timeline ol { list-style: none; margin: 0; padding: 0; }
+.line { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; align-items: stretch; }
+.timeline li:hover { background: var(--bg); }
+.what { display: flex; gap: .4rem; align-items: center; padding: .45rem 0; font-size: .925rem; line-height: 1.35; }
+.what .text { flex: 1; min-width: 0; color: var(--text); text-decoration: none; }
+.what .text:hover { text-decoration: underline; }
+.what .avatar { flex: none; }
+.track { position: relative; margin-right: 6.5rem; border-left: 1px solid var(--field-line); }
+.track > * { position: absolute; }
+.track i { top: 0; bottom: 0; border-left: 1px solid var(--line); }
+.axis .track { height: 1.6rem; }
+.month { padding-left: .35rem; font-size: .8rem; font-weight: 600; color: var(--muted); border-left: 1px solid var(--line); height: 100%; }
+.month:first-child { border: 0; }
+.bar { top: calc(50% - 1px); height: 2px; background: var(--link); opacity: .45; }
+.point { top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--link); box-shadow: 0 0 0 2px var(--panel); }
+.when { top: 50%; transform: translateY(-50%); margin-left: .7rem; padding: 0 .2rem; white-space: nowrap; font-size: .8rem; color: var(--text); background: var(--panel); }
+.timeline li:hover .when { background: var(--bg); }
+.overdue .point { background: var(--danger); }
+.overdue .when { color: var(--danger); font-weight: 600; }
+.timeline .done .point { background: var(--panel); border: 2px solid var(--muted); }
+.timeline .done .when { color: var(--muted); }
+@media (max-width: 40rem) {
+  .line { grid-template-columns: 1fr; gap: 0; }
+  .timeline li .track { height: 1.6rem; margin-left: .4rem; }
+  .axis .track { margin-left: .4rem; }
+  .axis > span { display: none; }
+}
+
+/* Past the deadline */
+.alert { background: var(--danger); color: light-dark(#fff, #1d2433); font-weight: 700; border-radius: 1rem; padding: .1rem .6rem; }
+header nav .alert { font-size: .75rem; padding: .05rem .45rem; }
+.todos > li.late { background: color-mix(in srgb, var(--danger) 10%, var(--panel)); border-color: var(--danger); border-left-width: 5px; }
+
+.bin { display: grid; width: 1.5rem; height: 1.5rem; place-items: center; padding: 0; border-color: transparent; background: none; color: var(--muted); }
+.bin .icon { margin: 0; width: 1.1rem; height: 1.1rem; }
+.bin:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.toast { position: fixed; z-index: 2; left: 50%; bottom: 1.5rem; transform: translateX(-50%); display: flex; gap: 1rem; align-items: center; width: max-content; max-width: calc(100vw - 2rem); padding: .6rem .7rem .6rem 1.1rem; background: var(--text); color: var(--bg); border-radius: 12px; box-shadow: 0 6px 24px #0006; }
+.toast button { background: var(--brand); border-color: var(--brand); color: var(--on-brand); font-weight: 600; }

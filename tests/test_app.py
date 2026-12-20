@@ -1,6 +1,7 @@
 import json
 import time
 from dataclasses import replace
+from datetime import date, timedelta
 
 import httpx2
 import pytest
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from assistant import db, extract as extract_module, service
 from assistant.config import Config, load_config
-from assistant.display import COLORS, group_todos, nice_date
+from assistant.display import COLORS, group_todos, nice_date, timeline
 from assistant.extract import ExtractedTodo, Extraction, ExtractionError, MeetingContext, extract
 from assistant.people import clean_owner
 from assistant.web import create_app
@@ -117,7 +118,7 @@ def test_existing_todos_are_recognised_once_the_name_is_set(config):
 
 def test_todo_lifecycle(client, config):
     client.post("/todos", data={"text": "Call bank", "owner": "sam lee", "due": "2020-01-01", "tags": "home"})
-    assert "Overdue: 1 Jan 2020" in client.get("/").text
+    assert "days overdue" in client.get("/").text
     client.post("/todos/1", data={"text": "Call the bank", "owner": "", "due": "", "tags": "money"})
     assert rows(config, "SELECT text, owner, due FROM todos") == [("Call the bank", None, None)]
     client.post("/todos/1/toggle")
@@ -396,3 +397,94 @@ def test_pdf_page_uses_the_filters_and_hides_notes_by_default(client):
 
     everyone = client.get("/todos/pdf?owner=all").text
     assert "Theirs" in everyone and "Dana" in everyone and ">Me<" not in everyone
+
+
+def test_priority_can_be_set_and_orders_todos(client, config):
+    for text, priority in (("Minor", "low"), ("Urgent", "high")):
+        client.post("/todos", data={"text": text, "priority": priority})
+    client.post("/todos", data={"text": "Normal"})
+    assert rows(config, "SELECT priority FROM todos") == [("low",), ("high",), ("medium",)]
+    page = client.get("/").text
+    assert page.index(">Urgent<") < page.index(">Normal<") < page.index(">Minor<")
+
+    client.post("/todos/1/priority", data={"priority": "high"})
+    client.post("/todos/1", data={"text": "Edited"})  # editing keeps the priority
+    assert rows(config, "SELECT priority FROM todos WHERE id = 1") == [("high",)]
+    assert client.post("/todos/1/priority", data={"priority": "max"}).status_code == 422
+
+
+def test_default_deadline(client, config, fake_extract):
+    def due_in(days):
+        return (date.today() + timedelta(days=days)).isoformat()
+
+    new_meeting(client, notes="n")
+    dues = "SELECT due FROM todos ORDER BY id"
+    assert rows(config, dues) == [("2026-01-09",), (due_in(14),), (due_in(14),)]  # a stated deadline wins
+    assert f'name="due" value="{due_in(14)}"' in client.get("/").text
+
+    client.post("/settings/deadline", data={"days": "0"})
+    client.post("/todos", data={"text": "a"})
+    assert rows(config, dues)[-1] == (None,)
+    assert "1 open TODO without" in client.get("/settings").text
+    client.post("/settings/deadline", data={"days": "7", "apply": "true"})
+    assert rows(config, dues) == [("2026-01-09",), (due_in(14),), (due_in(14),), (due_in(7),)]
+    assert client.post("/settings/deadline", data={"days": "-1"}).status_code == 422
+
+
+def test_timeline_places_deadlines():
+    def todo(due, done=None):
+        return {"due": due, "done_at": done}
+
+    result = timeline(
+        [todo("2026-12-20"), todo("2027-03-20"), todo("2026-12-01"), todo("2027-03-21"), todo(None), todo("2026-12-01", "x")],
+        "2026-12-20",
+    )
+    assert [(r["left"], r["overdue"]) for r in result["rows"]] == [(0, True), (0, False), (100, False)]
+    assert (result["undated"], result["later"], result["finished"]) == (1, 1, 1)
+    assert [m["name"] for m in result["months"]] == ["Dec", "Jan", "Feb", "Mar"]
+    assert timeline([], "2026-11-30")["end"] == "2027-02-28"
+    assert [m["name"] for m in timeline([], "2026-12-01")["months"]] == ["Dec", "Jan", "Feb"]
+
+
+def test_timeline_view_keeps_the_filters(client):
+    client.post("/todos", data={"text": "Plan", "due": date.today().isoformat(), "tags": "a"})
+    page = client.get("/?view=timeline&tag=a").text
+    assert 'class="timeline card"' in page and "/?owner=mine&amp;status=open&amp;tag=a&amp;view=list#todo-1" in page
+    assert "owner=all&amp;status=open&amp;tag=a&amp;view=timeline" in page
+
+
+def test_deleted_todo_can_be_restored_once(client, config, fake_extract):
+    new_meeting(client, notes="n", tags="budget")
+    client.post("/todos/1/notes", data={"content": "Asked them"})
+    client.post("/todos/1/priority", data={"priority": "high"})
+    everything = """SELECT t.text, t.owner, t.due, t.priority, t.meeting_id, t.created_at, n.content, g.name FROM todos t
+        JOIN todo_notes n ON n.todo_id = t.id JOIN todo_tags x ON x.todo_id = t.id JOIN tags g ON g.id = x.tag_id"""
+    before = rows(config, everything)
+    assert len(before) == 1
+
+    page = client.post("/todos/1/delete").text
+    assert "Deleted “Send the budget”" in page and rows(config, everything) == []
+    assert "Deleted “" not in client.get("/").text  # offered once
+    key = page.split('name="key" value="')[1].split('"')[0]
+    client.post("/undo-delete", data={"key": key})
+    assert rows(config, everything) == before
+    assert client.post("/undo-delete", data={"key": key}).status_code == 409
+    assert client.post("/todos/99/delete").status_code == 404
+
+
+def test_undo_after_the_meeting_is_deleted(client, config, fake_extract):
+    new_meeting(client, notes="n")
+    key = client.post("/todos/1/delete").text.split('name="key" value="')[1].split('"')[0]
+    client.post("/meetings/1/delete")
+    assert client.post("/undo-delete", data={"key": key}).status_code == 409
+    assert rows(config, "SELECT * FROM todos") == []
+
+
+def test_overdue_alert_counts_only_my_open_todos(client):
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    for owner, due in (("Me", yesterday), ("Dana", yesterday), ("Me", date.today().isoformat())):
+        client.post("/todos", data={"text": "x", "owner": owner, "due": due})
+    assert "1 day overdue" in client.get("/").text
+    assert "<title>(1) " in client.get("/tags").text
+    client.post("/todos/1/toggle")
+    assert "overdue" not in client.get("/").text
