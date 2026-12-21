@@ -33,7 +33,7 @@
     <div class="with-action">
       <div>
         <strong>Claude</strong>
-        <span class="meta">{{ ui.health(c) }}<span>Model: {{ config.model }}</span><span>API key: {{ "set" if config.api_key else "not set" }}</span><span>Your name: {{ config.user_name or "not set" }}</span></span>
+        <span class="meta">{{ ui.health(c) }}<span>Via: {{ "your Claude subscription (Claude Code)" if config.claude_via == "subscription" else "API key" }}</span><span>Model: {{ config.model }}</span>{% if config.claude_via == "api" %}<span>API key: {{ "set" if config.api_key else "not set" }}</span>{% endif %}<span>Your name: {{ config.user_name or "not set" }}</span></span>
       </div>
       <form method="post" action="/settings/claude/check"><button aria-label="Check Claude connection">Check</button></form>
     </div>

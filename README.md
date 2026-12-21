@@ -17,9 +17,18 @@ A local web app that turns meeting notes into one list of TODOs.
 Requires [uv](https://docs.astral.sh/uv/).
 
 ```sh
-cp .env.example .env        # then add your ANTHROPIC_API_KEY and ASSISTANT_USER_NAME
+cp .env.example .env        # then set ASSISTANT_USER_NAME
 uv run assistant            # http://127.0.0.1:8000
 ```
+
+### Claude
+
+By default the app reaches Claude through your Claude subscription: it runs the `claude` command
+([Claude Code](https://code.claude.com)) with no tools, so it needs Claude Code installed and signed in with your claude.ai
+account (run `claude`, then `/login`). Each set of notes counts towards your plan's usage limits, and there is no API bill.
+If you hit a limit, the meeting keeps its notes and shows the error; select **Retry** later.
+
+To use an API key instead, set `ASSISTANT_CLAUDE=api` and `ANTHROPIC_API_KEY` in `.env`.
 
 While the code is being changed, use `uv run assistant --dev`, which restarts by itself after each change.
 
@@ -80,7 +89,7 @@ What you may need from your Zoom admin:
   own Public Client ID.
 - Approval of the app, if your company requires it. It is user-managed and only uses the two read scopes above.
 - A plan with AI meeting summaries on, and the account setting "Only share meeting summaries by email" off.
-- Permission to store meeting summaries on your computer and process them with Anthropic's Claude API.
+- Permission to store meeting summaries on your computer and process them with Anthropic's Claude.
 
 For work, use a separate copy of this folder, with its own `.env` and port, to keep the data apart from your personal one.
 
@@ -90,7 +99,7 @@ When a meeting repeats, its occurrences are grouped in a series and get the prev
 The Zoom sign-in is stored in `data/zoom-token.json`, readable only by your user.
 
 To try it without a paid account, run a simulated Zoom with sample meetings and a temporary database
-(extraction uses your real Claude key): `uv run python -m tests.demo_zoom`
+(extraction uses your real Claude): `uv run python -m tests.demo_zoom`
 
 ## Mac Dock app
 
@@ -104,7 +113,7 @@ Clicking it starts the assistant and opens the page; quitting it stops the serve
 ## Privacy
 
 Data stays in the local database, except that the notes you add, with the meeting's title, date
-and attendees and your name, are sent to the Claude API. The app has no login and only listens on this machine.
+and attendees and your name, are sent to Claude (through Claude Code or the API). The app has no login and only listens on this machine.
 
 ## Start again
 

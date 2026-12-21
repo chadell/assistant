@@ -1,4 +1,5 @@
 import json
+import subprocess
 import time
 from dataclasses import replace
 from datetime import date, timedelta
@@ -170,7 +171,7 @@ def test_reloading_settings(tmp_path):
     app.post("/todos", data={"text": "Mine after all", "owner": "Sam"})
     assert "Not set up" in app.get("/settings").text
 
-    env.write_text("ASSISTANT_PORT=8005\nASSISTANT_USER_NAME=Sam Lee\nANTHROPIC_API_KEY=sk-secret\nZOOM_CLIENT_ID=abc\n")
+    env.write_text("ASSISTANT_PORT=8005\nASSISTANT_USER_NAME=Sam Lee\nANTHROPIC_API_KEY=sk-secret\nASSISTANT_CLAUDE=api\nZOOM_CLIENT_ID=abc\n")
     page = app.post("/settings/reload").text
     assert "Settings reloaded." in page and "Your name: Sam Lee" in page and "Not connected" in page and "API key: set" in page
     assert "sk-secret" not in page
@@ -213,6 +214,7 @@ def test_settings_come_from_the_env_file(tmp_path, monkeypatch):
 def call_claude(monkeypatch, config, reply, status=200, stop="end_turn", run=None):
     """Run the real SDK against a fake HTTP server."""
     sent = {}
+    config.claude_via = "api"
 
     def handler(request):
         sent.update(json.loads(request.content or "{}"), path=request.url.path)
@@ -253,6 +255,64 @@ def test_extract_request_and_normalisation(monkeypatch, config):
 def test_extract_errors_are_readable(monkeypatch, config, kw, message):
     with pytest.raises(ExtractionError, match=message):
         call_claude(monkeypatch, config, **kw)
+
+
+def test_claude_is_reached_through_the_subscription_by_default(tmp_path):
+    assert load_config(tmp_path).claude_via == "subscription"
+    (tmp_path / ".env").write_text("ASSISTANT_CLAUDE=API\n")
+    assert load_config(tmp_path).claude_via == "api"
+    (tmp_path / ".env").write_text("ASSISTANT_CLAUDE=other\n")
+    with pytest.raises(ValueError, match="ASSISTANT_CLAUDE"):
+        load_config(tmp_path)
+
+
+def run_claude_code(monkeypatch, config, stdout, returncode=0, run=None):
+    """Run the subscription path against a fake claude command."""
+    calls = []
+
+    def fake_run(command, **kw):
+        calls.append({"command": command, **kw})
+        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(extract_module, "find_claude", lambda: "/bin/claude")
+    monkeypatch.setattr(extract_module.subprocess, "run", fake_run)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-be-passed")
+    config.claude_via = "subscription"
+    if run:
+        return run(config), calls
+    return extract("the notes", MeetingContext("Sync", "2026-01-05", ["Dana"]), config), calls
+
+
+def test_extract_with_claude_code(monkeypatch, config):
+    output = {"is_error": False, "structured_output": {"attendees": ["Dana"], "todos": [
+        {"text": "Ship it", "owner": "Dana", "due": "2026-01-09"}]}}
+    result, calls = run_claude_code(monkeypatch, config, json.dumps(output))
+    assert [t.model_dump() for t in result.todos] == [{"text": "Ship it", "owner": "Dana", "due": "2026-01-09"}]
+    command, call = calls[0]["command"], calls[0]
+    assert command[:2] == ["/bin/claude", "-p"]
+    assert command[command.index("--tools") + 1] == "" and "--json-schema" in command
+    assert "2026-01-05 (Monday)" in call["input"] and "the notes" in call["input"]
+    assert "ANTHROPIC_API_KEY" not in call["env"]
+
+
+@pytest.mark.parametrize("stdout, returncode, message", [
+    ('{"is_error": true, "result": "Not logged in · Please run /login"}', 1, "not signed in"),
+    ('{"is_error": true, "result": "You have hit your usage limit"}', 1, "usage limit"),
+    ('{"is_error": false, "result": "no schema"}', 0, "incomplete"),
+    ("crash", 1, "claude command failed"),
+])
+def test_claude_code_errors_are_readable(monkeypatch, config, stdout, returncode, message):
+    with pytest.raises(ExtractionError, match=message):
+        run_claude_code(monkeypatch, config, stdout, returncode)
+
+
+def test_claude_code_check(monkeypatch, config):
+    run_claude_code(monkeypatch, config, '{"loggedIn": true}', run=real_check_claude)
+    with pytest.raises(ExtractionError, match="not signed in"):
+        run_claude_code(monkeypatch, config, '{"loggedIn": false}', run=real_check_claude)
+    monkeypatch.setattr(extract_module, "find_claude", lambda: None)
+    with pytest.raises(ExtractionError, match="not found"):
+        real_check_claude(config)
 
 
 def test_claude_check(monkeypatch, config):

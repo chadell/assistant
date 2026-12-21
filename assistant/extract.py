@@ -1,10 +1,16 @@
 """Turn raw meeting notes into TODOs with Claude."""
 
+import json
 import logging
+import os
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 import anthropic
 from pydantic import BaseModel, Field, ValidationError
@@ -118,13 +124,20 @@ def _readable_errors(config: Config) -> Iterator[None]:
 
 
 def check_claude(config: Config) -> None:
-    """Check the key and model without using any tokens. Raises ExtractionError if they do not work."""
+    """Check that Claude can be reached without using any tokens. Raises ExtractionError if not."""
+    if config.claude_via == "subscription":
+        status = _run_claude(["auth", "status", "--json"], timeout=15)
+        if not json.loads(status.stdout or "{}").get("loggedIn"):
+            raise ExtractionError("Claude Code is not signed in. Run `claude` in a terminal and use /login.")
+        return
     with _readable_errors(config):
         client = anthropic.Anthropic(api_key=config.api_key, timeout=15, max_retries=1)
         client.models.retrieve(config.model)
 
 
 def extract(notes: str, context: MeetingContext, config: Config) -> Extraction:
+    if config.claude_via == "subscription":
+        return normalise(_extract_with_claude_code(notes, context, config), config.user_name)
     with _readable_errors(config):
         # api_key=None lets the SDK look for credentials in the environment.
         client = anthropic.Anthropic(api_key=config.api_key)
@@ -145,3 +158,75 @@ def extract(notes: str, context: MeetingContext, config: Config) -> Extraction:
     if response.stop_reason == "max_tokens" or response.parsed_output is None:
         raise ExtractionError("Claude returned an incomplete answer. Retry.")
     return normalise(response.parsed_output, config.user_name)
+
+
+# Apps started from the Dock do not get the terminal's PATH, so also look where Claude Code installs itself.
+CLAUDE_LOCATIONS = ["~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+
+
+def find_claude() -> str | None:
+    if found := shutil.which("claude"):
+        return found
+    for place in CLAUDE_LOCATIONS:
+        path = Path(place).expanduser()
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def _run_claude(args: list[str], timeout: int, stdin: str = "") -> subprocess.CompletedProcess:
+    command = find_claude()
+    if not command:
+        raise ExtractionError("The claude command (Claude Code) was not found. Install it, or set ASSISTANT_CLAUDE=api.")
+    # Without an API key in its environment, Claude Code uses its claude.ai login (the subscription).
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    # Run in an empty folder so that no project's CLAUDE.md or settings are picked up.
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            return subprocess.run(
+                [command, *args], input=stdin, capture_output=True, text=True,
+                timeout=timeout, env=env, cwd=folder,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise ExtractionError("Claude took too long to answer. Retry.") from e
+        except OSError as e:
+            raise ExtractionError(f"Could not start the claude command: {e}") from e
+
+
+def _extract_with_claude_code(notes: str, context: MeetingContext, config: Config) -> Extraction:
+    process = _run_claude(
+        [
+            "-p", "Extract the TODOs from the meeting below, which is on stdin.",
+            "--system-prompt", SYSTEM,
+            "--model", config.model,
+            "--effort", "medium",
+            "--output-format", "json",
+            "--json-schema", json.dumps(Extraction.model_json_schema()),
+            # No tools, plugins, MCP servers, CLAUDE.md or saved sessions: a plain question and answer.
+            "--tools", "",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ],
+        timeout=600,
+        stdin=build_prompt(notes, context, config.user_name),
+    )
+    try:
+        reply = json.loads(process.stdout)
+    except json.JSONDecodeError:
+        reply = None
+    if not isinstance(reply, dict):
+        log.warning("claude exited with %s: %s", process.returncode, (process.stderr or process.stdout)[-2000:])
+        raise ExtractionError(f"The claude command failed: {(process.stderr or process.stdout).strip()[-300:] or 'no output'}")
+    if reply.get("is_error") or process.returncode != 0:
+        log.warning("Claude Code error: %s", {k: reply.get(k) for k in ("subtype", "api_error_status", "result")})
+        detail = str(reply.get("result") or reply.get("subtype") or "unknown error")[:300]
+        if "login" in detail.lower() or "authenticat" in detail.lower():
+            raise ExtractionError("Claude Code is not signed in. Run `claude` in a terminal and use /login.")
+        if "limit" in detail.lower():
+            raise ExtractionError(f"Your Claude plan's usage limit was reached: {detail}")
+        raise ExtractionError(f"Claude Code error: {detail}")
+    try:
+        return Extraction.model_validate(reply["structured_output"])
+    except (KeyError, TypeError, ValidationError) as e:
+        raise ExtractionError("Claude returned an incomplete answer. Retry.") from e
