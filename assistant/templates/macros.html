@@ -9,7 +9,8 @@
   "low": "M6 9l6 6 6-6",
   "bin": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10.5 11v5M13.5 11v5",
   "warning": "M12 4L3 20h18zM12 10v4M12 17v.01",
-  "pencil": "M4 20l1-5L16 4l4 4L9 19z"}[name] }}"/></svg>
+  "pencil": "M4 20l1-5L16 4l4 4L9 19z",
+  "copy": "M8 8h11v11H8zM5 16V5h11"}[name] }}"/></svg>
 {%- endmacro %}
 
 {% macro tag(name) %}<span class="tag c-{{ tag_colors.get(name, 'slate') }}">{{ name }}</span>{% endmacro %}
@@ -52,12 +53,39 @@
         <span class="meta">
           {% if t.tags %}<span class="row-tags">{% for name in t.tags %}{{ tag(name) }}{% endfor %}</span>{% endif %}
           {% if not t.owner %}<span class="person"><span class="avatar nobody" aria-hidden="true">?</span>Unassigned</span>{% elif t.owner != ME %}{{ person(t.owner) }}{% endif %}
+          {% if t.duplicates and not t.done_at %}<span class="dup" title="Possible duplicate of: {{ t.duplicates[0].text }}">{{ icon("copy") }}Duplicate?</span>{% endif %}
           {% if t.notes %}{% set label = (t.notes | length) ~ (" note" if t.notes | length == 1 else " notes") %}<span class="latest" role="img" aria-label="{{ label }}" title="{{ label }}. {{ t.notes[0].day | nice_date(today) }}: {{ t.notes[0].content }}">{{ icon("note") }}{{ t.notes | length }}</span>{% endif %}
           {% if show_meeting and t.meeting_id %}{% set label = t.meeting_title ~ ", " ~ (t.meeting_date | nice_date(today)) %}<a class="from" href="/meetings/{{ t.meeting_id }}" aria-label="Meeting: {{ label }}" title="{{ label }}">{{ icon("calendar") }}</a>{% endif %}
           <span class="when-due">{% if t.due %}<span class="due {{ 'alert' if late else 'soon' if t.due == today and not t.done_at }}" title="{{ t.due }}">{{ icon("warning" if late else "clock") }}{{ t.due | overdue_by(today) if late else t.due | nice_date(today) }}</span>{% endif %}</span>
         </span>
         {{ icon("pencil") }}
       </summary>
+      {% if t.duplicates and not t.done_at %}
+      <section class="duplicates" aria-label="Possible duplicates">
+        <p>Looks like the same task as:</p>
+        <ul>
+          {% for d in t.duplicates %}
+          <li>
+            <div>
+              <a href="/?owner=all&amp;status=all#todo-{{ d.id }}">{{ d.text }}</a>
+              <span class="meta">
+                <span>{{ d.owner or "Unassigned" }}</span>
+                {% if d.meeting_title %}<span>{{ icon("calendar") }}{{ d.meeting_title }}, {{ d.meeting_date | nice_date(today) }}</span>{% endif %}
+                {% if d.due %}<span title="{{ d.due }}">{{ icon("clock") }}{{ d.due | nice_date(today) }}</span>{% endif %}
+                {% if d.done_at %}<span>finished</span>{% endif %}
+              </span>
+            </div>
+            <form method="post" action="/todos/{{ t.id }}/duplicates/{{ d.id }}/dismiss">
+              <input type="hidden" name="next" value="{{ here }}"><button>Not a duplicate</button>
+            </form>
+            <form method="post" action="/todos/{{ d.id }}/delete">
+              <input type="hidden" name="next" value="{{ here }}"><button>Delete that one</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
       <section class="progress" aria-label="Notes">
         <form method="post" action="/todos/{{ t.id }}/notes">
           <input type="hidden" name="next" value="{{ here }}#todo-{{ t.id }}">

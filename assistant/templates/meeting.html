@@ -17,7 +17,13 @@
 {{ ui.todo_form(here, ME, meeting.id) }}
 {{ ui.todo_list(todos, here, today, ME, show_meeting=false) }}
 {% if not todos %}<p class="muted">No TODOs in this meeting.</p>{% endif %}
-<h2>Notes</h2>
+<div class="title"><h2>Notes</h2>
+{% if meeting.notes %}
+  <form method="post" action="/meetings/{{ meeting.id }}/reprocess" data-busy="Extracting…">
+    <button data-confirm="Extract the TODOs again from this meeting's notes? Its {{ meeting.todo_count }} TODO{{ 's' if meeting.todo_count != 1 }} will be deleted first, including finished and edited ones.">Reprocess</button>
+  </form>
+{% endif %}
+</div>
 {% for n in meeting.notes %}{{ ui.note(n, here) }}{% endfor %}
 <details class="card" {{ 'open' if not meeting.notes }}>
   <summary>Add notes</summary>

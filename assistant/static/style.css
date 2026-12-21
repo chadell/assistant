@@ -132,6 +132,18 @@ form.filters { align-items: end; }
 .progress ol { list-style: none; padding: 0; margin: .9rem 0 0; }
 .progress li { display: grid; grid-template-columns: 6rem 1fr auto; gap: .75rem; align-items: start; padding: .35rem 0; }
 .progress li .text { white-space: pre-wrap; text-decoration: none; color: var(--text); }
+/* Possible duplicates. Not red, green or yellow, which already mean overdue, working and due today. */
+.dup { display: inline-flex; align-items: center; border: 1px solid var(--field-line); border-radius: 1rem; padding: 0 .5rem; font-size: .8rem; }
+.dup .icon { margin-right: .25rem; }
+.duplicates { margin: .9rem 0; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
+.duplicates p { margin: 0 0 .4rem; }
+.duplicates ul { margin: 0; }
+.duplicates li { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: center; padding: .35rem 0; }
+.duplicates .meta { margin-top: .1rem; }
+@media (max-width: 40rem) {
+  .duplicates li { grid-template-columns: auto auto 1fr; }
+  .duplicates li > div { grid-column: 1 / -1; }
+}
 .quiet { border-color: transparent; background: none; color: var(--muted); padding: 0 .5rem; }
 
 .danger-zone { border-color: var(--danger); }

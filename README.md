@@ -11,6 +11,9 @@ A local web app that turns meeting notes into one list of TODOs.
 - TODOs without a deadline get one 14 days after they are added. Change this under **Settings > Default deadline**.
 - **Timeline** on the TODOs page shows the deadlines of the next three months.
 - **PDF** on the TODOs page opens a version of the filtered list to save and share. Progress notes are left out unless you include them.
+- New TODOs are checked against your open ones, and those that look like the same task get a **Duplicate?** mark. Open one
+  to see which TODO it resembles, then delete one of them or select **Not a duplicate**, which is remembered.
+  **Find duplicates** on the TODOs page checks all open TODOs again.
 
 ## Run
 
@@ -27,6 +30,9 @@ By default the app reaches Claude through your Claude subscription: it runs the 
 ([Claude Code](https://code.claude.com)) with no tools, so it needs Claude Code installed and signed in with your claude.ai
 account (run `claude`, then `/login`). Each set of notes counts towards your plan's usage limits, and there is no API bill.
 If you hit a limit, the meeting keeps its notes and shows the error; select **Retry** later.
+
+Each set of notes takes two requests: one extracts the TODOs, and a smaller one (low effort) looks for duplicates among
+the open TODOs. If the duplicate check fails, the TODOs are still saved; use **Find duplicates** later.
 
 To use an API key instead, set `ASSISTANT_CLAUDE=api` and `ANTHROPIC_API_KEY` in `.env`.
 
@@ -113,7 +119,9 @@ Clicking it starts the assistant and opens the page; quitting it stops the serve
 ## Privacy
 
 Data stays in the local database, except that the notes you add, with the meeting's title, date
-and attendees and your name, are sent to Claude (through Claude Code or the API). The app has no login and only listens on this machine.
+and attendees and your name, are sent to Claude (through Claude Code or the API). The duplicate check also sends the
+text, owner and deadline of every open TODO, with its meeting's title and date, including TODOs you typed yourself.
+Progress notes are not sent. The app has no login and only listens on this machine.
 
 ## Start again
 
@@ -130,6 +138,7 @@ To restore a backup, quit the assistant, replace `data/assistant.db` with a copy
 | `assistant/sync.py` | Background Zoom import |
 | `assistant/health.py` | Status lights |
 | `assistant/extract.py` | Prompt and Claude call |
+| `assistant/duplicates.py` | Prompt that finds duplicate TODOs |
 | `assistant/db.py` | SQLite schema and queries |
 | `assistant/display.py` | Colours, friendly dates and grouping |
 | `assistant/config.py` | Settings from `.env` |

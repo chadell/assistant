@@ -100,8 +100,20 @@ PRIORITIES = """
 ALTER TABLE todos ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high'));
 """
 
+# One row per pair, smaller id first. 'dismissed' means the user said they are not the same task, for good.
+DUPLICATES = """
+CREATE TABLE todo_duplicates (
+    todo_id INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+    other_id INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'suspected' CHECK (status IN ('suspected', 'dismissed')),
+    PRIMARY KEY (todo_id, other_id),
+    CHECK (todo_id < other_id)
+);
+CREATE INDEX todo_duplicates_other ON todo_duplicates(other_id);
+"""
+
 # Append only: the database records how many of these it has applied.
-MIGRATIONS = [SCHEMA, ZOOM_SCHEMA, TAG_COLORS, TODO_NOTES, PRIORITIES]
+MIGRATIONS = [SCHEMA, ZOOM_SCHEMA, TAG_COLORS, TODO_NOTES, PRIORITIES, DUPLICATES]
 
 
 @contextmanager
@@ -228,9 +240,13 @@ def add_todo(conn, text, owner=None, due=None, meeting_id=None, tags=(), priorit
 
 
 def list_todos(
-    conn, *, status="open", owner=None, others=None, unassigned=False, tags=(), meeting_id=None, series_id=None
+    conn, *, status="open", owner=None, others=None, unassigned=False, tags=(), meeting_id=None, series_id=None,
+    duplicates=False,
 ) -> list[dict]:
-    """`others` excludes that owner and unassigned items. Several tags must all match."""
+    """`others` excludes that owner and unassigned items. Several tags must all match.
+
+    `duplicates` keeps only open TODOs that may be duplicated.
+    """
     where, args = ["1 = 1"], []
     if status != "all":
         where.append("t.done_at IS NULL" if status == "open" else "t.done_at IS NOT NULL")
@@ -253,6 +269,11 @@ def list_todos(
     if series_id:
         where.append("m.series_id = ?")
         args.append(series_id)
+    if duplicates:
+        where.append(
+            "t.done_at IS NULL AND EXISTS (SELECT 1 FROM todo_duplicates d "
+            "WHERE t.id IN (d.todo_id, d.other_id) AND d.status = 'suspected')"
+        )
     rows = conn.execute(
         f"""SELECT t.*, m.title AS meeting_title, m.date AS meeting_date
             FROM todos t LEFT JOIN meetings m ON m.id = t.meeting_id
@@ -262,7 +283,9 @@ def list_todos(
         args,
     ).fetchall()
     return [
-        {**dict(r), "tags": get_tags(conn, "todo", r["id"]), "notes": get_todo_notes(conn, r["id"])} for r in rows
+        {**dict(r), "tags": get_tags(conn, "todo", r["id"]), "notes": get_todo_notes(conn, r["id"]),
+         "duplicates": get_duplicates(conn, r["id"])}
+        for r in rows
     ]
 
 
@@ -272,6 +295,54 @@ def get_todo_notes(conn, todo_id: int) -> list[sqlite3.Row]:
         "SELECT id, content, date(created_at, 'localtime') AS day FROM todo_notes WHERE todo_id = ? ORDER BY id DESC",
         (todo_id,),
     ).fetchall()
+
+
+def _pair(todo_id: int, other_id: int) -> tuple[int, int]:
+    return min(todo_id, other_id), max(todo_id, other_id)
+
+
+def add_duplicates(conn, pairs: Iterable[tuple[int, int]]) -> int:
+    """Mark pairs of TODOs as possible duplicates. Pairs already known, even dismissed ones, are left alone.
+
+    Returns how many pairs are new.
+    """
+    added = 0
+    for pair in pairs:
+        added += conn.execute(
+            "INSERT OR IGNORE INTO todo_duplicates (todo_id, other_id) VALUES (?, ?)", _pair(*pair)
+        ).rowcount
+    return added
+
+
+def dismiss_duplicate(conn, todo_id: int, other_id: int) -> bool:
+    """Remember that two TODOs are not the same task. Returns False if they were never marked."""
+    return bool(
+        conn.execute(
+            "UPDATE todo_duplicates SET status = 'dismissed' WHERE todo_id = ? AND other_id = ?",
+            _pair(todo_id, other_id),
+        ).rowcount
+    )
+
+
+def get_duplicates(conn, todo_id: int) -> list[sqlite3.Row]:
+    """The TODOs that may be the same task as this one."""
+    return conn.execute(
+        """SELECT t.id, t.text, t.owner, t.due, t.done_at, m.title AS meeting_title, m.date AS meeting_date
+           FROM todo_duplicates d
+           JOIN todos t ON t.id = CASE WHEN d.todo_id = ? THEN d.other_id ELSE d.todo_id END
+           LEFT JOIN meetings m ON m.id = t.meeting_id
+           WHERE ? IN (d.todo_id, d.other_id) AND d.status = 'suspected'
+           ORDER BY t.id""",
+        (todo_id, todo_id),
+    ).fetchall()
+
+
+def count_duplicates(conn) -> int:
+    """Open TODOs that may be duplicated."""
+    return conn.execute(
+        """SELECT count(*) FROM todos t WHERE t.done_at IS NULL AND EXISTS (
+             SELECT 1 FROM todo_duplicates d WHERE t.id IN (d.todo_id, d.other_id) AND d.status = 'suspected')"""
+    ).fetchone()[0]
 
 
 def count_overdue(conn, owner: str) -> int:
@@ -286,7 +357,17 @@ def delete_todo(conn, todo_id: int) -> dict | None:
     if row is None:
         return None
     notes = conn.execute("SELECT content, created_at FROM todo_notes WHERE todo_id = ? ORDER BY id", (todo_id,))
-    deleted = {"todo": dict(row), "tags": get_tags(conn, "todo", todo_id), "notes": [tuple(n) for n in notes]}
+    # The other TODO's text is kept too, because by the time of an undo its id may belong to another TODO.
+    duplicates = conn.execute(
+        """SELECT t.id, t.text, d.status FROM todo_duplicates d
+           JOIN todos t ON t.id = CASE WHEN d.todo_id = ? THEN d.other_id ELSE d.todo_id END
+           WHERE ? IN (d.todo_id, d.other_id)""",
+        (todo_id, todo_id),
+    )
+    deleted = {
+        "todo": dict(row), "tags": get_tags(conn, "todo", todo_id), "notes": [tuple(n) for n in notes],
+        "duplicates": [tuple(d) for d in duplicates],
+    }
     conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
     return deleted
 
@@ -304,6 +385,12 @@ def restore_todo(conn, deleted: dict) -> bool:
         "INSERT INTO todo_notes (todo_id, content, created_at) VALUES (?, ?, ?)",
         [(todo_id, *note) for note in deleted["notes"]],
     )
+    for other_id, text, status in deleted["duplicates"]:
+        if conn.execute("SELECT 1 FROM todos WHERE id = ? AND text = ?", (other_id, text)).fetchone():
+            conn.execute(
+                "INSERT OR IGNORE INTO todo_duplicates (todo_id, other_id, status) VALUES (?, ?, ?)",
+                (*_pair(todo_id, other_id), status),
+            )
     return True
 
 
@@ -471,6 +558,20 @@ def add_note(conn, meeting_id: int, content: str, source="manual", external_id=N
         "INSERT INTO notes (meeting_id, content, source, external_id) VALUES (?, ?, ?, ?)",
         (meeting_id, content, source, external_id),
     ).lastrowid
+
+
+def reset_meeting_extraction(conn, meeting_id: int) -> list[int]:
+    """Delete a meeting's TODOs and mark its notes for extraction again. Returns those notes' ids.
+
+    Notes still being extracted are left alone, so their TODOs are not added twice.
+    """
+    conn.execute("DELETE FROM todos WHERE meeting_id = ?", (meeting_id,))
+    rows = conn.execute(
+        "UPDATE notes SET status = 'pending', error = NULL "
+        "WHERE meeting_id = ? AND status != 'running' RETURNING id",
+        (meeting_id,),
+    ).fetchall()
+    return sorted(r["id"] for r in rows)
 
 
 def claim_note(conn, note_id: int) -> sqlite3.Row | None:

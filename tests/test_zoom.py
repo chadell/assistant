@@ -162,6 +162,7 @@ def test_existing_database_is_upgraded(tmp_path):
         assert [tuple(r) for r in conn.execute("SELECT title, recurring_key FROM meetings")] == [("Kept", None)]
         assert db.imported_ids(conn, "zoom") == set()
         assert conn.execute("SELECT color FROM tags").fetchone()[0] in COLORS
+        assert conn.execute("SELECT count(*) FROM todo_duplicates").fetchone()[0] == 0
 
 
 def test_zoom_page_before_setup(tmp_path):

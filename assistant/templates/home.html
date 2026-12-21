@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
-<div class="title"><h1>TODOs</h1><div class="actions">{% if groups %}<a class="button" href="{{ pdf_url }}">PDF</a>{% endif %}{{ ui.add_todo_button() }}</div></div>
+<div class="title"><h1>TODOs</h1><div class="actions">{% if groups %}<form method="post" action="/duplicates/check" data-busy="Checking…"><input type="hidden" name="next" value="{{ here }}"><button title="Ask Claude which open TODOs look like the same task">Find duplicates</button></form><a class="button" href="{{ pdf_url }}">PDF</a>{% endif %}{{ ui.add_todo_button() }}</div></div>
 {{ ui.todo_form(here, ME) }}
 <div class="filters">
   <nav class="segments" aria-label="View">
@@ -33,6 +33,11 @@
   {% endif %}
 </div>
 {{ ui.tag_filter(tag_links, selected) }}
+{% if duplicates %}
+<p class="muted">Showing possible duplicates only. <a href="{{ link(duplicates=none) }}">Show all TODOs</a></p>
+{% elif duplicate_count %}
+<p class="muted">{{ duplicate_count }} open TODO{{ 's' if duplicate_count != 1 }} may be duplicated. <a href="/?owner=all&amp;duplicates=true">Review</a></p>
+{% endif %}
 {% if timeline and groups %}
 <h2>Deadlines until {{ timeline.end | nice_date("0001-01-01") }}</h2>
 {% if timeline.rows %}
@@ -65,7 +70,7 @@
 {% else %}
 <div class="blank">
   <img src="/static/logo.svg" alt="" width="48" height="48">
-  <p>{{ "Nothing matches these filters." if selected or status != "open" or owner != "mine" else "You have nothing to do. Enjoy it, or add a meeting to find more." }}</p>
+  <p>{{ "Nothing matches these filters." if selected or duplicates or status != "open" or owner != "mine" else "You have nothing to do. Enjoy it, or add a meeting to find more." }}</p>
 </div>
 {% endfor %}
 {% endif %}

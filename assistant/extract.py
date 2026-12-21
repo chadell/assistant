@@ -136,28 +136,45 @@ def check_claude(config: Config) -> None:
 
 
 def extract(notes: str, context: MeetingContext, config: Config) -> Extraction:
+    result = ask(
+        config, system=SYSTEM, task="Extract the TODOs from the meeting below, which is on stdin.",
+        prompt=build_prompt(notes, context, config.user_name), output=Extraction,
+    )
+    return normalise(result, config.user_name)
+
+
+def ask[T: BaseModel](
+    config: Config, *, system: str, task: str, prompt: str, output: type[T], effort: str = "medium",
+    timeout: int | None = None,
+) -> T:
+    """Ask Claude one question and return its structured answer. Raises ExtractionError, with a message for the user.
+
+    `task` is only used by Claude Code, so `prompt` must make sense on its own. No `timeout` means the usual limits.
+    """
     if config.claude_via == "subscription":
-        return normalise(_extract_with_claude_code(notes, context, config), config.user_name)
+        return _ask_claude_code(config, system, task, prompt, output, effort, timeout or 600)
     with _readable_errors(config):
-        # api_key=None lets the SDK look for credentials in the environment.
-        client = anthropic.Anthropic(api_key=config.api_key)
+        # api_key=None lets the SDK look for credentials in the environment. The SDK's own default timeout is
+        # 10 minutes in total but only 5 seconds to connect, so it is only replaced when one is asked for.
+        limits = {"timeout": timeout} if timeout else {}
+        client = anthropic.Anthropic(api_key=config.api_key, **limits)
         response = client.beta.messages.parse(
             model=config.model,
             max_tokens=16000,
-            system=SYSTEM,
-            messages=[{"role": "user", "content": build_prompt(notes, context, config.user_name)}],
-            output_config={"effort": "medium"},
-            output_format=Extraction,
+            system=system,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": effort},
+            output_format=output,
             # If a safety classifier wrongly declines, retry on another model server-side.
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )
 
     if response.stop_reason == "refusal":
-        raise ExtractionError("Claude declined to process these notes.")
+        raise ExtractionError("Claude declined to process this.")
     if response.stop_reason == "max_tokens" or response.parsed_output is None:
         raise ExtractionError("Claude returned an incomplete answer. Retry.")
-    return normalise(response.parsed_output, config.user_name)
+    return response.parsed_output
 
 
 # Apps started from the Dock do not get the terminal's PATH, so also look where Claude Code installs itself.
@@ -193,28 +210,33 @@ def _run_claude(args: list[str], timeout: int, stdin: str = "") -> subprocess.Co
             raise ExtractionError(f"Could not start the claude command: {e}") from e
 
 
-def _extract_with_claude_code(notes: str, context: MeetingContext, config: Config) -> Extraction:
+def _ask_claude_code[T: BaseModel](
+    config: Config, system: str, task: str, prompt: str, output: type[T], effort: str, timeout: int
+) -> T:
     process = _run_claude(
         [
-            "-p", "Extract the TODOs from the meeting below, which is on stdin.",
-            "--system-prompt", SYSTEM,
+            "-p", task,
+            "--system-prompt", system,
             "--model", config.model,
-            "--effort", "medium",
+            "--effort", effort,
             "--output-format", "json",
-            "--json-schema", json.dumps(Extraction.model_json_schema()),
+            "--json-schema", json.dumps(output.model_json_schema()),
             # No tools, plugins, MCP servers, CLAUDE.md or saved sessions: a plain question and answer.
             "--tools", "",
             "--safe-mode",
             "--strict-mcp-config",
             "--no-session-persistence",
         ],
-        timeout=600,
-        stdin=build_prompt(notes, context, config.user_name),
+        timeout=timeout,
+        stdin=prompt,
     )
     try:
         reply = json.loads(process.stdout)
     except json.JSONDecodeError:
         reply = None
+    # Newer Claude Code versions print every message as a JSON array; the answer is the "result" one.
+    if isinstance(reply, list):
+        reply = next((m for m in reversed(reply) if isinstance(m, dict) and m.get("type") == "result"), None)
     if not isinstance(reply, dict):
         log.warning("claude exited with %s: %s", process.returncode, (process.stderr or process.stdout)[-2000:])
         raise ExtractionError(f"The claude command failed: {(process.stderr or process.stdout).strip()[-300:] or 'no output'}")
@@ -227,6 +249,6 @@ def _extract_with_claude_code(notes: str, context: MeetingContext, config: Confi
             raise ExtractionError(f"Your Claude plan's usage limit was reached: {detail}")
         raise ExtractionError(f"Claude Code error: {detail}")
     try:
-        return Extraction.model_validate(reply["structured_output"])
+        return output.model_validate(reply["structured_output"])
     except (KeyError, TypeError, ValidationError) as e:
         raise ExtractionError("Claude returned an incomplete answer. Retry.") from e

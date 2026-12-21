@@ -31,6 +31,7 @@
   <span>Deleted “{{ undo.deleted.todo.text | truncate(60) }}”</span><button>Undo</button>
 </form>
 {% endif %}
+{% if notice %}<p class="{{ 'error' if notice.error }}" role="status">{{ notice.text }}</p>{% endif %}
 {% if outdated %}
 <p class="error" role="status">The assistant was updated while it was running. Quit it and open it again, or some things will not work.</p>
 {% endif %}

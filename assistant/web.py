@@ -1,3 +1,4 @@
+import logging
 import secrets
 from collections.abc import Callable
 from datetime import date, datetime
@@ -17,11 +18,12 @@ from . import db, display, extract
 from .config import Config, load_config
 from .health import Monitor
 from .people import ME, clean_owner, split_list
-from .service import process_note
+from .service import check_duplicates, process_note
 from .sync import ZoomSync
 from .zoom import Zoom, ZoomError
 
 HERE = Path(__file__).parent
+log = logging.getLogger(__name__)
 Text = Annotated[str, Form()]
 Tags = Annotated[list[str], Query()]
 
@@ -66,6 +68,8 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     claude = Monitor(lambda: extract.check_claude(config), extract.ExtractionError)
     # The last deleted TODO, kept in memory so that it can be restored. "show" is for the next page only.
     undo = {"key": None, "deleted": None, "show": False}
+    # A message for the next page only, such as the result of a duplicate check.
+    notice = {"text": "", "error": False}
     app = FastAPI(title="Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -98,6 +102,8 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             }
         shared["undo"] = dict(undo) if undo["show"] else None
         undo["show"] = False
+        shared["notice"] = dict(notice) if notice["text"] else None
+        notice.update(text="", error=False)
         shared["tag_colors"] = {t["name"]: t["color"] for t in shared["all_tags"]}
         here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         context = {"config": config, "today": date.today().isoformat(), "here": here, "ME": ME, "PRIORITIES": display.PRIORITIES,
@@ -147,31 +153,39 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         "all": {},
     }
 
-    def find_todos(conn, owner: str, status: str, tags: list[str]) -> list[dict]:
+    def find_todos(conn, owner: str, status: str, tags: list[str], duplicates: bool = False) -> list[dict]:
         who = views.get(owner, {"owner": owner.removeprefix("person:")})
-        return db.list_todos(conn, status=status, tags=tags, **who)
+        return db.list_todos(conn, status=status, tags=tags, duplicates=duplicates, **who)
 
     @app.get("/")
-    def home(request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], view: str = "list"):
+    def home(
+        request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], view: str = "list",
+        duplicates: bool = False,
+    ):
         status = status if status in ("open", "done", "all") else "open"
         with connect() as conn:
-            todos = find_todos(conn, owner, status, tag)
+            todos = find_todos(conn, owner, status, tag, duplicates)
             counts = {
-                name: len(db.list_todos(conn, status=status, tags=tag, **filters)) for name, filters in views.items()
+                name: len(db.list_todos(conn, status=status, tags=tag, duplicates=duplicates, **filters))
+                for name, filters in views.items()
             }
+            duplicate_count = db.count_duplicates(conn)
 
         filters = {"owner": owner, "status": status}
-        shown_as = {"view": "timeline"} if view == "timeline" else {}
+        shown_as = ({"view": "timeline"} if view == "timeline" else {}) | ({"duplicates": "true"} if duplicates else {})
 
         def link(**changes) -> str:
-            return "/?" + urlencode({**filters, "tag": tag, **shown_as, **changes}, doseq=True)
+            """None drops a parameter."""
+            params = {**filters, "tag": tag, **shown_as, **changes}
+            return "/?" + urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
 
         return render(
             request, "home.html", groups=display.group_todos(todos, date.today().isoformat()), owner=owner,
             status=status, selected=tag, counts=counts, link=link,
-            timeline=display.timeline(todos, date.today().isoformat()) if shown_as else None,
+            timeline=display.timeline(todos, date.today().isoformat()) if view == "timeline" else None,
             tag_links=tag_links("/", tag, **filters, **shown_as),
             pdf_url="/todos/pdf?" + urlencode({**filters, "tag": tag}, doseq=True),
+            duplicates=duplicates, duplicate_count=duplicate_count,
         )
 
     @app.get("/todos/pdf")
@@ -251,6 +265,29 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         undo.update(key=None, deleted=None, show=False)
         return back(next)
 
+    @app.post("/duplicates/check")
+    def find_duplicate_todos(next: Text = "/"):
+        try:
+            found_pairs = check_duplicates(config)
+        except extract.ExtractionError as e:
+            notice.update(text=f"Could not check for duplicates. {e}", error=True)
+        except Exception:
+            log.exception("Could not check for duplicates")
+            notice.update(text="Could not check for duplicates. Unexpected error; see the terminal.", error=True)
+        else:
+            notice.update(text=(
+                f"Found {found_pairs} new possible duplicate{'s' if found_pairs != 1 else ''}." if found_pairs
+                else "No new possible duplicates found."
+            ), error=False)
+        return back(next)
+
+    @app.post("/todos/{todo_id}/duplicates/{other_id}/dismiss")
+    def not_a_duplicate(todo_id: int, other_id: int, next: Text = "/"):
+        with connect() as conn:
+            if not db.dismiss_duplicate(conn, todo_id, other_id):
+                raise HTTPException(404, "Not found")
+        return back(next)
+
     @app.post("/todos/{todo_id}/notes")
     def add_todo_note(todo_id: int, content: Text, next: Text = "/"):
         content = required(content, "Note")
@@ -327,6 +364,15 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     def retry_note(note_id: int, next: Text = "/"):
         process_note(config, note_id)
         return back(next)
+
+    @app.post("/meetings/{meeting_id}/reprocess")
+    def reprocess_meeting(meeting_id: int):
+        with connect() as conn:
+            found(db.get_meeting(conn, meeting_id))
+            note_ids = db.reset_meeting_extraction(conn, meeting_id)
+        for note_id in note_ids:
+            process_note(config, note_id)
+        return back(f"/meetings/{meeting_id}")
 
     @app.post("/meetings/{meeting_id}/delete")
     def delete_meeting(meeting_id: int, next: Text = "/meetings"):
@@ -409,6 +455,7 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             target.unlink(missing_ok=True)
             raise busy
         undo.update(key=None, deleted=None, show=False)
+        notice.update(text="", error=False)
         zoom.disconnect()
         sync.forget()
         return back(f"/settings?message={'backup' if keep_backup else 'erased'}")
