@@ -153,25 +153,26 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         "all": {},
     }
 
-    def find_todos(conn, owner: str, status: str, tags: list[str], duplicates: bool = False) -> list[dict]:
+    def find_todos(conn, owner: str, status: str, tags: list[str], duplicates: bool = False, q: str = "") -> list[dict]:
         who = views.get(owner, {"owner": owner.removeprefix("person:")})
-        return db.list_todos(conn, status=status, tags=tags, duplicates=duplicates, **who)
+        return db.list_todos(conn, status=status, tags=tags, duplicates=duplicates, search=q, **who)
 
     @app.get("/")
     def home(
         request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], view: str = "list",
-        duplicates: bool = False,
+        duplicates: bool = False, q: str = "",
     ):
         status = status if status in ("open", "done", "all") else "open"
+        q = q.strip()
         with connect() as conn:
-            todos = find_todos(conn, owner, status, tag, duplicates)
+            todos = find_todos(conn, owner, status, tag, duplicates, q)
             counts = {
-                name: len(db.list_todos(conn, status=status, tags=tag, duplicates=duplicates, **filters))
+                name: len(db.list_todos(conn, status=status, tags=tag, duplicates=duplicates, search=q, **filters))
                 for name, filters in views.items()
             }
             duplicate_count = db.count_duplicates(conn)
 
-        filters = {"owner": owner, "status": status}
+        filters = {"owner": owner, "status": status} | ({"q": q} if q else {})
         shown_as = ({"view": "timeline"} if view == "timeline" else {}) | ({"duplicates": "true"} if duplicates else {})
 
         def link(**changes) -> str:
@@ -185,21 +186,24 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
             timeline=display.timeline(todos, date.today().isoformat()) if view == "timeline" else None,
             tag_links=tag_links("/", tag, **filters, **shown_as),
             pdf_url="/todos/pdf?" + urlencode({**filters, "tag": tag}, doseq=True),
-            duplicates=duplicates, duplicate_count=duplicate_count,
+            duplicates=duplicates, duplicate_count=duplicate_count, q=q,
         )
 
     @app.get("/todos/pdf")
-    def todos_pdf(request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], notes: bool = False):
+    def todos_pdf(request: Request, owner: str = "mine", status: str = "open", tag: Tags = [], notes: bool = False,
+                  q: str = ""):
         """A page made for saving as a PDF, with the same filters as the main page."""
         status = status if status in ("open", "done", "all") else "open"
+        q = q.strip()
         with connect() as conn:
-            todos = find_todos(conn, owner, status, tag)
+            todos = find_todos(conn, owner, status, tag, q=q)
         me = config.user_name or ME
         people = {"mine": me, "others": f"Everyone except {me}", "unassigned": "Unassigned", "all": "Everyone"}
         return render(
             request, "todos_pdf.html", groups=display.group_todos(todos, date.today().isoformat()), me=me,
             who=people.get(owner, owner.removeprefix("person:")), owner=owner, status=status, selected=tag, notes=notes,
-            home_url="/?" + urlencode({"owner": owner, "status": status, "tag": tag}, doseq=True),
+            home_url="/?" + urlencode({"owner": owner, "status": status, "tag": tag} | ({"q": q} if q else {}), doseq=True),
+            q=q,
         )
 
     def check_priority(priority: str) -> None:

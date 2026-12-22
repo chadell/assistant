@@ -16,6 +16,7 @@
     <input type="hidden" name="owner" value="{{ owner }}">
     <input type="hidden" name="status" value="{{ status }}">
     {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
+    {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
     <label class="option"><input type="checkbox" name="notes" value="true" {{ 'checked' if notes }} onchange="this.form.submit()"> Include progress notes</label>
   </form>
   <button class="primary" onclick="print()">Save as PDF</button>
@@ -23,7 +24,7 @@
 </div>
 <main>
 <h1>TODOs: {{ who }}</h1>
-<p class="meta"><span>{{ today | nice_date("0001-01-01") }}</span><span>{{ {"open": "Open", "done": "Done", "all": "Open and done"}[status] }}</span>{% for t in selected %}{{ ui.tag(t) }}{% endfor %}</p>
+<p class="meta"><span>{{ today | nice_date("0001-01-01") }}</span><span>{{ {"open": "Open", "done": "Done", "all": "Open and done"}[status] }}</span>{% for t in selected %}{{ ui.tag(t) }}{% endfor %}{% if q %}<span>Matching “{{ q }}”</span>{% endif %}</p>
 {% for name, todos in groups %}
 <section>
 <h2 class="group {{ 'overdue' if name == 'Overdue' }}">{{ name }} <span class="count">{{ todos | length }}</span></h2>

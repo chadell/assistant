@@ -241,13 +241,22 @@ def add_todo(conn, text, owner=None, due=None, meeting_id=None, tags=(), priorit
 
 def list_todos(
     conn, *, status="open", owner=None, others=None, unassigned=False, tags=(), meeting_id=None, series_id=None,
-    duplicates=False,
+    duplicates=False, search="",
 ) -> list[dict]:
     """`others` excludes that owner and unassigned items. Several tags must all match.
 
-    `duplicates` keeps only open TODOs that may be duplicated.
+    `duplicates` keeps only open TODOs that may be duplicated. Every word of `search` must appear in the TODO's text,
+    owner, meeting title, progress notes or tags, ignoring case.
     """
     where, args = ["1 = 1"], []
+    for word in search.split():
+        where.append(
+            """(t.text LIKE ? ESCAPE '\\' OR t.owner LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\'
+                OR EXISTS (SELECT 1 FROM todo_notes WHERE todo_id = t.id AND content LIKE ? ESCAPE '\\')
+                OR EXISTS (SELECT 1 FROM todo_tags JOIN tags ON tags.id = tag_id
+                           WHERE todo_id = t.id AND name LIKE ? ESCAPE '\\'))"""
+        )
+        args += [_like(word)] * 5
     if status != "all":
         where.append("t.done_at IS NULL" if status == "open" else "t.done_at IS NOT NULL")
     if owner:
@@ -459,10 +468,15 @@ def get_meeting(conn, meeting_id: int) -> dict | None:
     return _with_details(conn, row) if row else None
 
 
+def _like(text: str) -> str:
+    """A LIKE pattern that finds `text` anywhere, with its wildcards taken literally."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def list_meetings(conn, *, search="", tags=(), series_id=None) -> list[dict]:
     where, args = ["1 = 1"], []
     if search:
-        pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        pattern = _like(search)
         where.append(
             """(m.title LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\'
                 OR EXISTS (SELECT 1 FROM notes WHERE meeting_id = m.id AND content LIKE ? ESCAPE '\\')

@@ -3,6 +3,13 @@
 <div class="title"><h1>TODOs</h1><div class="actions">{% if groups %}<form method="post" action="/duplicates/check" data-busy="Checking…"><input type="hidden" name="next" value="{{ here }}"><button title="Ask Claude which open TODOs look like the same task">Find duplicates</button></form><a class="button" href="{{ pdf_url }}">PDF</a>{% endif %}{{ ui.add_todo_button() }}</div></div>
 {{ ui.todo_form(here, ME) }}
 <div class="filters">
+  <form method="get" role="search">
+    {% for name, value in [("owner", owner), ("status", status)] %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    {% if timeline %}<input type="hidden" name="view" value="timeline">{% endif %}
+    {% if duplicates %}<input type="hidden" name="duplicates" value="true">{% endif %}
+    {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
+    <input type="search" name="q" value="{{ q }}" placeholder="Find TODOs" aria-label="Find TODOs">
+  </form>
   <nav class="segments" aria-label="View">
     <a href="{{ link(view='list') }}" {% if not timeline %}aria-current="true"{% endif %}>List</a>
     <a href="{{ link(view='timeline') }}" {% if timeline %}aria-current="true"{% endif %}>Timeline</a>
@@ -22,6 +29,8 @@
     <input type="hidden" name="status" value="{{ status }}">
     {% if timeline %}<input type="hidden" name="view" value="timeline">{% endif %}
     {% for t in selected %}<input type="hidden" name="tag" value="{{ t }}">{% endfor %}
+    {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+    {% if duplicates %}<input type="hidden" name="duplicates" value="true">{% endif %}
     <select name="owner" data-autosubmit aria-label="Person">
       <option value="mine">One person…</option>
       {% for o in owners if o != ME %}
@@ -33,6 +42,9 @@
   {% endif %}
 </div>
 {{ ui.tag_filter(tag_links, selected) }}
+{% if q %}
+<p class="muted">Showing TODOs matching “{{ q }}”. <a href="{{ link(q=none) }}">Clear search</a></p>
+{% endif %}
 {% if duplicates %}
 <p class="muted">Showing possible duplicates only. <a href="{{ link(duplicates=none) }}">Show all TODOs</a></p>
 {% elif duplicate_count %}
@@ -70,7 +82,7 @@
 {% else %}
 <div class="blank">
   <img src="/static/logo.svg" alt="" width="48" height="48">
-  <p>{{ "Nothing matches these filters." if selected or duplicates or status != "open" or owner != "mine" else "You have nothing to do. Enjoy it, or add a meeting to find more." }}</p>
+  <p>{{ "Nothing matches these filters." if q or selected or duplicates or status != "open" or owner != "mine" else "You have nothing to do. Enjoy it, or add a meeting to find more." }}</p>
 </div>
 {% endfor %}
 {% endif %}

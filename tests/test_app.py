@@ -117,6 +117,28 @@ def test_failed_extraction_keeps_notes_and_retries_once(client, config, monkeypa
     assert rows(config, "SELECT status FROM notes") == [("done",)]
 
 
+def test_free_text_search_finds_todos(client, fake_extract):
+    new_meeting(client, notes="x", title="Planning sync")
+    client.post("/todos", data={"text": "Renew 100% of licences", "tags": "admin"})
+    client.post("/todos/4/notes", data={"content": "Asked procurement"})
+
+    def found(query):
+        page = client.get(f"/?owner=all&{query}").text
+        return {t for t in ("Send the budget", "Book the venue", "Fix the door", "Renew 100% of licences") if t in page}
+
+    assert found("q=BUDGET") == {"Send the budget"}
+    assert found("q=dana") == {"Book the venue"}  # owner
+    assert found("q=planning") == {"Send the budget", "Book the venue", "Fix the door"}  # meeting title
+    assert found("q=procurement") == found("q=admin") == found("q=100%25") == {"Renew 100% of licences"}
+    assert found("q=planning+door") == {"Fix the door"}  # every word must match
+    assert found("q=_") == found("q=0%25+x") == set()  # wildcards are literal
+    page = client.get("/?owner=all&q=budget").text
+    assert "Clear search" in page
+    assert 'href="/?owner=done' not in page and 'href="/?owner=all&amp;status=done&amp;q=budget' in page
+    assert "Send the budget" in client.get("/todos/pdf?owner=all&q=budget").text
+    assert "Book the venue" not in client.get("/todos/pdf?owner=all&q=budget").text
+
+
 def test_reprocess_replaces_the_meetings_todos(client, config, fake_extract):
     new_meeting(client, notes="first")
     new_meeting(client, notes="other meeting", meeting_date="2026-01-06")
