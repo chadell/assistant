@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .display import COLORS
+from .display import PRIORITIES as PRIORITY_LEVELS  # PRIORITIES here is a migration
 
 SCHEMA = """
 CREATE TABLE series (
@@ -301,7 +302,9 @@ def list_todos(
 def get_todo_notes(conn, todo_id: int) -> list[sqlite3.Row]:
     """Progress notes, newest first, with the local date they were written."""
     return conn.execute(
-        "SELECT id, content, date(created_at, 'localtime') AS day FROM todo_notes WHERE todo_id = ? ORDER BY id DESC",
+        # By date first: notes moved from a merged TODO keep their date but get new ids.
+        "SELECT id, content, date(created_at, 'localtime') AS day FROM todo_notes WHERE todo_id = ? "
+        "ORDER BY created_at DESC, id DESC",
         (todo_id,),
     ).fetchall()
 
@@ -400,6 +403,90 @@ def restore_todo(conn, deleted: dict) -> bool:
                 "INSERT OR IGNORE INTO todo_duplicates (todo_id, other_id, status) VALUES (?, ?, ?)",
                 (*_pair(todo_id, other_id), status),
             )
+    return True
+
+
+def _todo_state(conn, todo_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+    return {"todo": dict(row), "tags": get_tags(conn, "todo", todo_id)} if row else None
+
+
+def merge_todo(conn, source_id: int, target_id: int, text: str | None = None) -> tuple[dict, dict]:
+    """Merge one TODO into another, which survives. `text` is its new title; None keeps the one it has.
+
+    Returns what restore_todo and unmerge_todo need to undo it. Both TODOs must exist.
+    """
+    before = _todo_state(conn, target_id)
+    target = before["todo"]
+    # First, so that the pair between the two is saved with the target's old text, which restore_todo checks.
+    deleted = delete_todo(conn, source_id)
+    source = deleted["todo"]
+    text = text or target["text"]
+    dues = [d for d in (target["due"], source["due"]) if d]
+    conn.execute(
+        "UPDATE todos SET text = ?, owner = ?, due = ?, priority = ?, done_at = ? WHERE id = ?",
+        (
+            text,
+            target["owner"] or source["owner"],
+            min(dues) if dues else None,
+            min(target["priority"], source["priority"], key=PRIORITY_LEVELS.index),
+            target["done_at"] if target["done_at"] and source["done_at"] else None,  # open if either is
+            target_id,
+        ),
+    )
+    set_tags(conn, "todo", target_id, [*before["tags"], *deleted["tags"]])
+
+    note_ids = [
+        conn.execute(
+            "INSERT INTO todo_notes (todo_id, content, created_at) VALUES (?, ?, ?)", (target_id, *note)
+        ).lastrowid
+        for note in deleted["notes"]
+    ]
+    # Dates as stored, because the note is fixed text.
+    note = f"Merged from: {source['text']}"
+    meeting = source["meeting_id"] and conn.execute(
+        "SELECT title, date FROM meetings WHERE id = ?", (source["meeting_id"],)
+    ).fetchone()
+    if meeting:
+        note += f" ({meeting['title']}, {meeting['date']})"
+    if text != target["text"]:
+        note += f"\nTitle before: {target['text']}"
+    note_ids.append(
+        conn.execute("INSERT INTO todo_notes (todo_id, content) VALUES (?, ?)", (target_id, note)).lastrowid
+    )
+
+    # The source's marks move to the target, except where the target already has one, which is kept as it is.
+    pairs = []
+    for other_id, _, status in deleted["duplicates"]:
+        pair = _pair(target_id, other_id)
+        if other_id != target_id and conn.execute(
+            "INSERT OR IGNORE INTO todo_duplicates (todo_id, other_id, status) VALUES (?, ?, ?)", (*pair, status)
+        ).rowcount:
+            pairs.append(pair)
+
+    merged = {
+        "id": target_id, "before": before, "after": _todo_state(conn, target_id),
+        "notes": note_ids, "duplicates": pairs,
+    }
+    return deleted, merged
+
+
+def unmerge_todo(conn, merged: dict) -> bool:
+    """Put a merged TODO back as it was. Returns False, changing nothing, if it was changed or deleted since."""
+    target_id = merged["id"]
+    if _todo_state(conn, target_id) != merged["after"]:
+        return False
+    old = merged["before"]["todo"]
+    conn.execute(
+        "UPDATE todos SET text = ?, owner = ?, due = ?, priority = ?, done_at = ? WHERE id = ?",
+        (old["text"], old["owner"], old["due"], old["priority"], old["done_at"], target_id),
+    )
+    set_tags(conn, "todo", target_id, merged["before"]["tags"])
+    # Notes added to the merged TODO since are kept.
+    conn.executemany(
+        "DELETE FROM todo_notes WHERE id = ? AND todo_id = ?", [(note_id, target_id) for note_id in merged["notes"]]
+    )
+    conn.executemany("DELETE FROM todo_duplicates WHERE todo_id = ? AND other_id = ?", merged["duplicates"])
     return True
 
 

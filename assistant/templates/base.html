@@ -7,7 +7,10 @@
   <title>{% if overdue %}({{ overdue }}) {% endif %}{% block title %}TODOs{% endblock %} · Assistant</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
   {# Runs before the page is drawn, so a chosen theme does not flash. #}
-  <script>document.documentElement.style.colorScheme = localStorage.getItem("theme") || "";</script>
+  <script>
+    document.documentElement.style.colorScheme = localStorage.getItem("theme") || "";
+    document.documentElement.classList.toggle("demo", localStorage.getItem("demo") === "on");
+  </script>
   <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
   <script src="/static/app.js?v={{ asset_version }}" defer></script>
   {% block head %}{% endblock %}
@@ -20,6 +23,7 @@
     <a href="{{ url }}" {% if request.url.path == url or (url != "/" and request.url.path.startswith(url ~ "/")) %}aria-current="page"{% endif %}>{{ label }}{% if url == "/" and overdue %} <span class="alert" title="{{ overdue }} of your TODOs {{ 'is' if overdue == 1 else 'are' }} past the deadline">{{ overdue }}<span class="hidden"> overdue</span></span>{% endif %}</a>
     {% endfor %}
   </nav>
+  <button class="theme" id="demo" type="button" aria-pressed="false" aria-label="Demo mode: blur TODOs, meetings, series and names" title="Demo mode: blur TODOs, meetings, series and names (Shift+D)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>
   <button class="theme" id="theme" type="button" aria-label="Switch between light and dark" title="Switch between light and dark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
   <form method="post" action="/sync"><button title="Import from all active integrations">Sync</button></form>
   <a class="button primary" href="/meetings/new">+ Meeting</a>
@@ -28,7 +32,7 @@
 {% if undo %}
 <form class="toast" method="post" action="/undo-delete" role="status">
   <input type="hidden" name="key" value="{{ undo.key }}"><input type="hidden" name="next" value="{{ here }}">
-  <span>Deleted “{{ undo.deleted.todo.text | truncate(60) }}”</span><button>Undo</button>
+  {% if undo.merged %}<span class="private">Merged into “{{ undo.merged.after.todo.text | truncate(60) }}”</span>{% else %}<span class="private">Deleted “{{ undo.deleted.todo.text | truncate(60) }}”</span>{% endif %}<button>Undo</button>
 </form>
 {% endif %}
 {% if notice %}<p class="{{ 'error' if notice.error }}" role="status">{{ notice.text }}</p>{% endif %}

@@ -7,6 +7,7 @@ from . import db
 from .config import Config
 from .duplicates import find_duplicates
 from .extract import ExtractionError, MeetingContext, extract
+from .merge import merged_title
 
 log = logging.getLogger(__name__)
 
@@ -84,3 +85,38 @@ def check_duplicates(config: Config, only: Collection[int] | None = None) -> int
         now = {t["id"]: t["text"] for t in db.list_todos(conn, status="open")}
         kept = [p for p in pairs if all(i in now and now[i] == sent.get(i) for i in p)]
         return db.add_duplicates(conn, kept)
+
+
+def merge_todos(config: Config, source_id: int, target_id: int) -> tuple[dict, dict, str] | None:
+    """Merge one TODO into another and ask Claude for a title that covers both.
+
+    Returns what undoing it needs and, if Claude could not write the title, why. None if either TODO is missing.
+    """
+    def texts(conn) -> tuple[str, str] | None:
+        rows = {r["id"]: r["text"] for r in conn.execute(
+            "SELECT id, text FROM todos WHERE id IN (?, ?)", (source_id, target_id)
+        )}
+        return (rows[target_id], rows[source_id]) if len(rows) == 2 else None
+
+    # As in process_note, the database is not held while Claude is asked.
+    with db.connect(config.db_path) as conn:
+        sent = texts(conn)
+    if sent is None:
+        return None
+    title, problem = None, ""
+    if " ".join(sent[0].lower().split()) != " ".join(sent[1].lower().split()):
+        try:
+            title = merged_title(*sent, config)
+        except ExtractionError as e:
+            problem = str(e)
+        except Exception:
+            log.exception("Could not write a title for merging TODO %s into %s", source_id, target_id)
+            problem = "Unexpected error; see the terminal."
+    with db.connect(config.db_path) as conn:
+        now = texts(conn)
+        if now is None:
+            return None
+        if now != sent:  # the title describes texts that are gone
+            title = None
+        deleted, merged = db.merge_todo(conn, source_id, target_id, title)
+    return deleted, merged, problem

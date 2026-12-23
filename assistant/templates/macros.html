@@ -16,7 +16,7 @@
 {% macro tag(name) %}<span class="tag c-{{ tag_colors.get(name, 'slate') }}">{{ name }}</span>{% endmacro %}
 
 {% macro person(name) %}
-<span class="person"><span class="avatar c-{{ name | person_color }}" aria-hidden="true">{{ name | initials }}</span>{{ name }}</span>
+<span class="person"><span class="avatar c-{{ name | person_color }}" aria-hidden="true">{{ name | initials }}</span><span class="private">{{ name }}</span></span>
 {%- endmacro %}
 
 {% macro tag_filter(links, selected) %}
@@ -35,7 +35,7 @@
 <ul class="todos">
   {% for t in todos %}
   {% set late = t.due and t.due < today and not t.done_at %}
-  <li class="{{ 'done' if t.done_at }} {{ 'late' if late }}">
+  <li data-todo="{{ t.id }}" class="{{ 'done' if t.done_at }} {{ 'late' if late }}">
     <form method="post" action="/todos/{{ t.id }}/toggle">
       <input type="hidden" name="next" value="{{ here }}">
       <button class="check" aria-label="{{ 'Reopen' if t.done_at else 'Mark as done' }}: {{ t.text }}">{{ '✓' if t.done_at }}</button>
@@ -48,8 +48,8 @@
       </form>
     </details>
     <details id="todo-{{ t.id }}">
-      <summary title="Notes and details">
-        <span class="text" title="{{ t.text }}">{{ t.text }}</span>
+      <summary draggable="true" title="Notes and details. Drag onto another TODO to merge">
+        <span class="text private" title="{{ t.text }}">{{ t.text }}</span>
         <span class="meta">
           {% if t.tags %}<span class="row-tags">{% for name in t.tags %}{{ tag(name) }}{% endfor %}</span>{% endif %}
           {% if not t.owner %}<span class="person"><span class="avatar nobody" aria-hidden="true">?</span>Unassigned</span>{% elif t.owner != ME %}{{ person(t.owner) }}{% endif %}
@@ -67,10 +67,10 @@
           {% for d in t.duplicates %}
           <li>
             <div>
-              <a href="/?owner=all&amp;status=all#todo-{{ d.id }}">{{ d.text }}</a>
+              <a href="/?owner=all&amp;status=all#todo-{{ d.id }}" class="private">{{ d.text }}</a>
               <span class="meta">
-                <span>{{ d.owner or "Unassigned" }}</span>
-                {% if d.meeting_title %}<span>{{ icon("calendar") }}{{ d.meeting_title }}, {{ d.meeting_date | nice_date(today) }}</span>{% endif %}
+                <span class="private">{{ d.owner or "Unassigned" }}</span>
+                {% if d.meeting_title %}<span>{{ icon("calendar") }}<span class="private">{{ d.meeting_title }}</span>, {{ d.meeting_date | nice_date(today) }}</span>{% endif %}
                 {% if d.due %}<span title="{{ d.due }}">{{ icon("clock") }}{{ d.due | nice_date(today) }}</span>{% endif %}
                 {% if d.done_at %}<span>finished</span>{% endif %}
               </span>
@@ -97,7 +97,7 @@
           {% for n in t.notes %}
           <li>
             <span class="muted">{{ n.day | nice_date(today) }}</span>
-            <span class="text">{{ n.content }}</span>
+            <span class="text private">{{ n.content }}</span>
             <form method="post" action="/todo-notes/{{ n.id }}/delete">
               <input type="hidden" name="next" value="{{ here }}#todo-{{ t.id }}">
               <button class="quiet" aria-label="Delete note" title="Delete note" data-confirm="Delete this note?">×</button>
@@ -169,7 +169,7 @@ Delete “{{ m.title }}” ({{ m.date }}) with its notes and {{ m.todo_count }} 
 {% endif %}
 <details class="note" {{ 'open' if open }}>
   <summary>Raw notes ({{ n.source }}, added: {{ n.created_at[:10] | nice_date(today) }})</summary>
-  <pre>{{ n.content }}</pre>
+  <pre class="private">{{ n.content }}</pre>
 </details>
 {% endmacro %}
 
@@ -201,7 +201,7 @@ Delete “{{ m.title }}” ({{ m.date }}) with its notes and {{ m.todo_count }} 
 {% macro meeting_meta(m, series=true) %}
 <span class="meta">
   <span title="{{ m.date }}">{{ icon("calendar") }}{{ m.date | nice_date(today) }}</span>
-  {% if series and m.series_name %}<a href="/series/{{ m.series_id }}">{{ icon("repeat") }}{{ m.series_name }}</a>{% endif %}
+  {% if series and m.series_name %}<a href="/series/{{ m.series_id }}">{{ icon("repeat") }}<span class="private">{{ m.series_name }}</span></a>{% endif %}
   {% for name in m.attendees %}{{ person(name) }}{% endfor %}
   {% for name in m.tags %}{{ tag(name) }}{% endfor %}
 </span>

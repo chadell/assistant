@@ -18,7 +18,7 @@ from . import db, display, extract
 from .config import Config, load_config
 from .health import Monitor
 from .people import ME, clean_owner, split_list
-from .service import check_duplicates, process_note
+from .service import check_duplicates, merge_todos, process_note
 from .sync import ZoomSync
 from .zoom import Zoom, ZoomError
 
@@ -67,7 +67,8 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     all_integrations = [sync]
     claude = Monitor(lambda: extract.check_claude(config), extract.ExtractionError)
     # The last deleted TODO, kept in memory so that it can be restored. "show" is for the next page only.
-    undo = {"key": None, "deleted": None, "show": False}
+    # After a merge, "merged" holds what puts the surviving TODO back as it was.
+    undo = {"key": None, "deleted": None, "merged": None, "show": False}
     # A message for the next page only, such as the result of a duplicate check.
     notice = {"text": "", "error": False}
     app = FastAPI(title="Assistant", docs_url=None, redoc_url=None, openapi_url=None)
@@ -256,17 +257,36 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
     def delete_todo(todo_id: int, next: Text = "/"):
         with connect() as conn:
             deleted = found(db.delete_todo(conn, todo_id))
-        undo.update(key=secrets.token_hex(8), deleted=deleted, show=True)
+        # merged=None, or the Undo of this delete would also undo an earlier merge.
+        undo.update(key=secrets.token_hex(8), deleted=deleted, merged=None, show=True)
+        return back(next)
+
+    @app.post("/todos/{todo_id}/merge")
+    def merge_todo(todo_id: int, into: Annotated[int, Form()], next: Text = "/"):
+        if into == todo_id:
+            raise HTTPException(422, "A TODO cannot be merged into itself.")
+        deleted, merged, problem = found(merge_todos(config, todo_id, into))
+        undo.update(key=secrets.token_hex(8), deleted=deleted, merged=merged, show=True)
+        if problem:
+            notice.update(
+                text=f"Claude could not write a title for the merged TODO, so its title was kept. {problem}", error=True
+            )
         return back(next)
 
     @app.post("/undo-delete")
     def undo_delete(key: Text, next: Text = "/"):
         if key != undo["key"]:
-            raise HTTPException(409, "This TODO can no longer be restored. Only the last deleted one can.")
+            raise HTTPException(409, "This can no longer be undone. Only the last deleted or merged TODO can.")
+        # One transaction: if either step is refused, nothing changes.
         with connect() as conn:
+            if undo["merged"] and not db.unmerge_todo(conn, undo["merged"]):
+                raise HTTPException(
+                    409, "This merge can no longer be undone, because the merged TODO was changed or deleted since."
+                )
+            # After unmerge_todo, so the surviving TODO has its old text again and the pair between the two comes back.
             if not db.restore_todo(conn, undo["deleted"]):
                 raise HTTPException(409, "This TODO cannot be restored, because its meeting was deleted.")
-        undo.update(key=None, deleted=None, show=False)
+        undo.update(key=None, deleted=None, merged=None, show=False)
         return back(next)
 
     @app.post("/duplicates/check")
@@ -458,7 +478,7 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         if not db.erase(config.db_path):
             target.unlink(missing_ok=True)
             raise busy
-        undo.update(key=None, deleted=None, show=False)
+        undo.update(key=None, deleted=None, merged=None, show=False)
         notice.update(text="", error=False)
         zoom.disconnect()
         sync.forget()
@@ -520,12 +540,12 @@ def create_app(config: Config, load: Callable[[], Config] = load_config) -> Fast
         return render(request, "series_list.html")
 
     @app.get("/series/{series_id}")
-    def series_detail(request: Request, series_id: int):
+    def series_detail(request: Request, series_id: int, edit: bool = False):
         with connect() as conn:
             item = found(conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone())
             items = db.list_meetings(conn, series_id=series_id)
             todos = db.list_todos(conn, status="all", series_id=series_id)
-        return render(request, "series.html", series=item, meetings=items, todos=todos)
+        return render(request, "series.html", series=item, meetings=items, todos=todos, edit=edit)
 
     @app.post("/series/{series_id}")
     def rename_series(series_id: int, name: Text):

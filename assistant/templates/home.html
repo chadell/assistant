@@ -59,8 +59,8 @@
   </div></div>
   <ol>
     {% for row in timeline.rows %}{% set t = row.todo %}
-    <li class="line {{ 'overdue' if row.overdue }} {{ 'done' if t.done_at }}">
-      <div class="what">{{ ui.priority(t.priority) }}<a class="text" href="{{ link(view='list') }}#todo-{{ t.id }}">{{ t.text }}</a>{% if t.owner != ME %}<span class="avatar {{ 'c-' ~ (t.owner | person_color) if t.owner else 'nobody' }}" role="img" aria-label="{{ t.owner or 'Unassigned' }}" title="{{ t.owner or 'Unassigned' }}">{{ t.owner | initials if t.owner else '?' }}</span>{% endif %}</div>
+    <li class="line {{ t.priority }} {{ 'overdue' if row.overdue }} {{ 'done' if t.done_at }}">
+      <div class="what">{{ ui.priority(t.priority) }}<a class="text private" href="{{ link(view='list') }}#todo-{{ t.id }}">{{ t.text }}</a>{% if t.owner != ME %}<span class="avatar {{ 'c-' ~ (t.owner | person_color) if t.owner else 'nobody' }}" role="img" aria-label="{{ t.owner or 'Unassigned' }}" title="{{ t.owner or 'Unassigned' }}">{{ t.owner | initials if t.owner else '?' }}</span>{% endif %}</div>
       <div class="track" title="{{ t.text }}: {{ t.due | nice_date('0001-01-01') }}">
         {% for m in timeline.months[1:] %}<i style="left: {{ m.left }}%"></i>{% endfor %}
         <span class="bar" style="width: {{ row.left }}%"></span>

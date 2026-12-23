@@ -14,6 +14,9 @@ A local web app that turns meeting notes into one list of TODOs.
 - New TODOs are checked against your open ones, and those that look like the same task get a **Duplicate?** mark. Open one
   to see which TODO it resembles, then delete one of them or select **Not a duplicate**, which is remembered.
   **Find duplicates** on the TODOs page checks all open TODOs again.
+- Drag a TODO by its text onto another to merge it into that one. The one you drop
+  on stays, with a title Claude writes to cover both, the earlier deadline, the higher priority, both TODOs' tags and
+  progress notes, and a note saying what was merged into it. It is open if either was. **Undo** brings both back.
 
 ## Run
 
@@ -33,6 +36,9 @@ If you hit a limit, the meeting keeps its notes and shows the error; select **Re
 
 Each set of notes takes two requests: one extracts the TODOs, and a smaller one (low effort) looks for duplicates among
 the open TODOs. If the duplicate check fails, the TODOs are still saved; use **Find duplicates** later.
+
+Each merge is one small request (low effort) for the merged title. If it fails, the TODOs are merged anyway and the
+title of the one you dropped on is kept.
 
 To use an API key instead, set `ASSISTANT_CLAUDE=api` and `ANTHROPIC_API_KEY` in `.env`.
 
@@ -121,7 +127,8 @@ Clicking it starts the assistant and opens the page; quitting it stops the serve
 Data stays in the local database, except that the notes you add, with the meeting's title, date
 and attendees and your name, are sent to Claude (through Claude Code or the API). The duplicate check also sends the
 text, owner and deadline of every open TODO, with its meeting's title and date, including TODOs you typed yourself.
-Progress notes are not sent. The app has no login and only listens on this machine.
+Progress notes are not sent. Merging two TODOs sends their two texts. The app has no login and only listens on this
+machine.
 
 ## Start again
 
@@ -139,6 +146,7 @@ To restore a backup, quit the assistant, replace `data/assistant.db` with a copy
 | `assistant/health.py` | Status lights |
 | `assistant/extract.py` | Prompt and Claude call |
 | `assistant/duplicates.py` | Prompt that finds duplicate TODOs |
+| `assistant/merge.py` | Prompt that writes a merged TODO's title |
 | `assistant/db.py` | SQLite schema and queries |
 | `assistant/display.py` | Colours, friendly dates and grouping |
 | `assistant/config.py` | Settings from `.env` |

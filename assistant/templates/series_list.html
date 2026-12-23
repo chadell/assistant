@@ -4,9 +4,17 @@
 <h1>Series</h1>
 <ul class="rows">
   {% for s in all_series %}
-  <li>
-    <a href="/series/{{ s.id }}"><strong>{{ s.name }}</strong></a>
+  <li class="with-action">
+    <div>
+    <a href="/series/{{ s.id }}"><strong class="private">{{ s.name }}</strong></a>
     <span class="meta"><span>{{ s.meetings }} meeting{{ 's' if s.meetings != 1 }}</span>{% if s.last_date %}<span title="{{ s.last_date }}">Last: {{ s.last_date | nice_date(today) }}</span>{% endif %}<span class="count">{{ s.open_todos }} open</span></span>
+    </div>
+    <div class="actions">
+      <a class="button" href="/series/{{ s.id }}?edit=true#edit" aria-label="Edit {{ s.name }}">Edit</a>
+      <form method="post" action="/series/{{ s.id }}/delete">
+        <button class="danger" aria-label="Delete {{ s.name }}" data-confirm="Delete the series “{{ s.name }}”? Its meetings are kept.">Delete</button>
+      </form>
+    </div>
   </li>
   {% else %}<li class="empty">No series yet. Create one by typing its name when you add a meeting.</li>{% endfor %}
 </ul>

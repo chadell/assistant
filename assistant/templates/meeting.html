@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ meeting.title }}{% endblock %}
 {% block main %}
-<h1>{{ meeting.title }}</h1>
+<h1 class="private">{{ meeting.title }}</h1>
 {{ ui.meeting_meta(meeting) }}
 <details class="card">
   <summary>Edit details</summary>
